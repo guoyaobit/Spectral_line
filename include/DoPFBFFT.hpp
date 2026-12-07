@@ -156,18 +156,13 @@ void continuum_power_accumulate(
 
     if (tid < 32)
     {
-        volatile float* vsmem = sdata;
-
-        vsmem[tid] += vsmem[tid + 32];
-        vsmem[tid] += vsmem[tid + 16];
-        vsmem[tid] += vsmem[tid + 8];
-        vsmem[tid] += vsmem[tid + 4];
-        vsmem[tid] += vsmem[tid + 2];
-        vsmem[tid] += vsmem[tid + 1];
+        float sum = sdata[tid] + sdata[tid + 32];
+        for (int offset = 16; offset > 0; offset /= 2)
+            sum += __shfl_down_sync(0xffffffffU, sum, offset);
+        if (tid == 0)
+            atomicAdd(sumPower, sum);
     }
 
-    if (tid == 0)
-        atomicAdd(sumPower, sdata[0]);
 }
 enum class NoiseState : uint8_t { OFF = 0, ON = 1, BLANK = 2 };
 
@@ -505,7 +500,15 @@ public:
       else
         m_queueB->wait_dequeue(readblockB);
     }
-    if (m_queueA->size_approx() > cfg.QUEUE_CAPACITY * 0.95) cfg.logger_->debug("Buffed {} batch in queue,more than 95%%", m_queueA->size_approx());
+    if (cfg.Debug_mode) {
+      const auto queued = m_queueA->size_approx();
+      if (queued > cfg.QUEUE_CAPACITY * 0.95) {
+        ++m_input_queue_high_checks;
+        if ((m_input_queue_high_checks & (m_input_queue_high_checks - 1)) == 0)
+          cfg.logger_->debug("Subband {} input queue above 95%: {} batches, {} high-water checks",
+                             m_subband_id, queued, m_input_queue_high_checks);
+      }
+    }
     const bool input_valid =
         !alignment_gap &&
         readblockA->valid && readblockB->valid;
@@ -605,9 +608,12 @@ public:
     if (!m_hring[m_hhead].used.load(std::memory_order_acquire))
       return false;
     auto &cfg = GlobalConfig::getInstance();
-    cfg.logger_->warn(
-        "Dropped complete integration: subband {} GPU {} result ring full at slot {} (noise={})",
-        m_subband_id, m_config->gpu_id, m_hhead, noise_on ? "ON" : "OFF");
+    ++m_result_ring_drops;
+    if ((m_result_ring_drops & (m_result_ring_drops - 1)) == 0)
+      cfg.logger_->warn(
+          "Result ring full: subband {} GPU {} slot {} (noise={}), {} integrations dropped",
+          m_subband_id, m_config->gpu_id, m_hhead, noise_on ? "ON" : "OFF",
+          m_result_ring_drops);
     if (cfg.observation_mode == ObservationMode::SPECTRAL) {
       CUDA_CHECK(cudaMemsetAsync(noise_on ? m_acc_stokes_ON : m_acc_stokes_OFF,
                                 0, m_Nfft * sizeof(float4), sD2H));
@@ -871,5 +877,7 @@ private:
   bool m_current_pfb_output_valid = false;
   bool m_accumulators_reset_for_gap = false;
   uint64_t m_invalid_input_blocks = 0;
+  uint64_t m_input_queue_high_checks = 0;
+  uint64_t m_result_ring_drops = 0;
   uint64_t m_result_send_failures = 0;
 };
