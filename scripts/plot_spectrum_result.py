@@ -53,8 +53,13 @@ def plot_spectrum(path, row, output):
         try:
             ax.plot(frequency_mhz, power[:, 0], label="XX")
             ax.plot(frequency_mhz, power[:, 1], label="YY")
-            ax.ticklabel_format(axis="x", useOffset=False)
-            ax.set(xlabel="Frequency (MHz)", ylabel="Accumulated power (instrument units)")
+            ax.ticklabel_format(axis="x", style="plain", useOffset=False)
+            ax.set(
+                xlabel="Channel center frequency (MHz)",
+                ylabel="Power (a.u.)",
+            )
+            ax.set_axisbelow(True)
+            ax.grid(True, which="major", axis="both", color="0.85", linewidth=0.7)
             ax.legend()
             fig.savefig(output, dpi=150, bbox_inches="tight")
         finally:

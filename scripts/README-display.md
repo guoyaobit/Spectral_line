@@ -75,8 +75,9 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_spectrum_result.py --observation-id scan001'
 ~~~
 
-每个 SDFITS 文件生成一张频谱图，横轴是文件频率轴（MHz），纵轴是 XX、YY
-累计功率。默认逐通道累加文件中的所有积分行，要求各行频率轴一致。
+每个 SDFITS 文件生成一张频谱图。横轴显示通道中心频率（MHz），纵轴显示 XX、YY
+积分累计功率（`Power (a.u.)`），两轴均显示主刻度网格。默认逐通道累加文件中的所有积分行，
+要求各行频率轴一致。
 需要查看单条积分时可用 `--row`，行号从 0 开始。
 例如 `--row 0` 生成以 `_row0.png` 结尾的图片。
 这用于直接查看观测结果，图中的功率单位为仪器单位。标准输出返回包含
