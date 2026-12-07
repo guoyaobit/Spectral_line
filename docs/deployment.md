@@ -294,11 +294,9 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
 - `Baseband_Folder0`/`Baseband_Folder1`: writable high-throughput filesystems
   used only in baseband mode. Both paths receive the same configured or
   automatically generated observation subdirectory. Files from both
-  directories can be merged directly into one
-  storage-server observation directory because each filename contains the
-  global physical subband, beam, polarization, and part number. The identifier
-  is not repeated in individual filenames; for example,
-  `7mm_sb00_A_X_part0000.vdif`.
+  directories can be merged into the same node folder on the storage server.
+  Filenames include the input frequency range, global subband, beam,
+  polarization, and part number, for example `384-640MHz_sb00_AX_0000.vdif`.
 - `Baseband_bits`: `8`, `4`, or `2`. The program converts each FPGA
   offset-binary component to VDIF two's-complement coding. For 4-bit and 2-bit
   output it then retains the most-significant bits and packs respectively two

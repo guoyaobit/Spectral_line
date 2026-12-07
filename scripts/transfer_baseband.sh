@@ -16,8 +16,7 @@ if [[ "$storage_root" != /* || ! -d "$storage_root" ||
   exit 2
 fi
 
-declare -A sources
-labels=()
+declare -A source_hosts seen_paths
 remote_pattern='^([a-zA-Z0-9_.-]+@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*:/[^/].*$'
 for entry in "$@"; do
   label=${entry%%=*}
@@ -27,26 +26,28 @@ for entry in "$@"; do
     echo "Invalid source: $entry" >&2
     exit 2
   fi
-  if [[ ${sources[$label]+exists} ]]; then
-    echo "Duplicate source label: $label" >&2
+  host=${source%%:*}
+  if [[ ${source_hosts[$label]+exists} && "${source_hosts[$label]}" != "$host" ]]; then
+    echo "Source label $label refers to multiple SSH endpoints" >&2
     exit 2
   fi
-  labels+=("$label")
-  sources[$label]=$source
+  source_hosts[$label]=$host
 done
 
 # Pull completed scans sequentially to avoid saturating the storage server.
 status=0
 filters=(--include='*/' --include='*.vdif' --exclude='*' --prune-empty-dirs)
-for label in "${labels[@]}"; do
+for entry in "$@"; do
+  label=${entry%%=*}
+  source=${entry#*=}
+  source="${source%/}/"
   destination="$storage_root/$observation_id/$label"
   if ! mkdir -p -- "$destination"; then
     status=1
     continue
   fi
-  source="${sources[$label]%/}/"
   # Ignore timestamps during inventory so a completed retry also counts.
-  if ! inventory=$(rsync -rnsI "${filters[@]}" --out-format='%i' \
+  if ! inventory=$(rsync -rnsI "${filters[@]}" --out-format='%i %n' \
       -- "$source" "$destination/"); then
     echo "Could not inventory source: $label" >&2
     status=1
@@ -57,6 +58,25 @@ for label in "${labels[@]}"; do
     status=1
     continue
   fi
+  conflict=false
+  while IFS= read -r item; do
+    [[ "$item" == '>f'* ]] || continue
+    relative_path=${item#* }
+    key="$label/$relative_path"
+    if [[ ${seen_paths[$key]+exists} && "${seen_paths[$key]}" != "$source" ]]; then
+      echo "Conflicting VDIF path for $label: $relative_path" >&2
+      conflict=true
+    fi
+  done <<< "$inventory"
+  if "$conflict"; then
+    status=1
+    continue
+  fi
+  while IFS= read -r item; do
+    [[ "$item" == '>f'* ]] || continue
+    key="$label/${item#* }"
+    seen_paths[$key]=$source
+  done <<< "$inventory"
   echo "Transferring $label to $destination"
   if ! rsync -rt -s --partial-dir=.rsync-partial --info=progress2 \
       "${filters[@]}" -- "$source" "$destination/"; then

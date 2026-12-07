@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #include <baseband_quantize.hpp>
 #include <Globalcfg.hpp>
+#include <FrequencyFilename.hpp>
 #include <sys/uio.h>
 
 class baseband
@@ -51,16 +52,17 @@ private:
 
         const unsigned int current_file_index = file_index;
         const char *pol = (m_stream_id % 2 == 0) ? "X" : "Y";
-        const char *beam =
-            cfg.subbands[m_subband_id]->beam == BeamId::A ? "A" : "B";
+        const auto &subband = *cfg.subbands[m_subband_id];
+        const char *beam = subband.beam == BeamId::A ? "A" : "B";
         const unsigned int global_subband =
             static_cast<unsigned int>(cfg.ServerID * 4 + m_subband_id / 2);
 
         const int filename_length = std::snprintf(
                 basename,
                 sizeof(basename),
-                "%s_sb%02u_%s_%s_part%04u.vdif",
-                cfg.receiver_name.c_str(),
+                "%s-%sMHz_sb%02u_%s%s_%04u.vdif",
+                frequency_filename_mhz(subband.start_freq).c_str(),
+                frequency_filename_mhz(subband.end_freq).c_str(),
                 global_subband,
                 beam,
                 pol,

@@ -1,4 +1,5 @@
 #include <LocalSdfitsWriter.hpp>
+#include <FrequencyFilename.hpp>
 
 #include <Globalcfg.hpp>
 #include <sdfits.h>
@@ -100,12 +101,11 @@ sdfits *LocalSdfitsWriter::get_or_create_writer(
   const char beam_name = header.beam_id == 0 ? 'A' : 'B';
   const int filename_length = std::snprintf(
       writer->basefilename, sizeof(writer->basefilename),
-      "%s/sb%02u_w%u_%.2f-%.2fMHz_%c_%s_%u", output_folder_.c_str(),
-      static_cast<unsigned>(header.subband_id),
-      static_cast<unsigned>(header.window_id), header.start_freq_hz / 1e6,
-      stop_freq_hz / 1e6, beam_name,
-      GlobalConfig::getInstance().source_on ? "ON" : "OFF",
-      static_cast<unsigned>(header.n_channels));
+      "%s/%s-%sMHz_sb%02u_%c_w%u", output_folder_.c_str(),
+      frequency_filename_mhz(header.start_freq_hz).c_str(),
+      frequency_filename_mhz(stop_freq_hz).c_str(),
+      static_cast<unsigned>(header.subband_id), beam_name,
+      static_cast<unsigned>(header.window_id));
   if (filename_length < 0 ||
       static_cast<size_t>(filename_length) >= sizeof(writer->basefilename)) {
     GlobalConfig::getInstance().logger_->error(
