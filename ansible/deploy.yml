@@ -361,7 +361,7 @@
       systemd:
         daemon_reload: true
 
-- name: Prepare storage hosts for baseband collection
+- name: Deploy display tools on storage hosts
   hosts: store_node:spectral_line_storage_servers
   become: true
   gather_facts: false
@@ -372,10 +372,13 @@
     spectral_line_storage_tools_dir: /opt/Spectral_line_tools
 
   tasks:
-    - name: Install baseband transfer tools
+    - name: Install display tool dependencies
       apt:
         name:
           - openssh-client
+          - python3-astropy
+          - python3-matplotlib
+          - python3-numpy
           - rsync
         state: present
         update_cache: true
@@ -392,6 +395,39 @@
         src: "{{ playbook_dir }}/../scripts/transfer_baseband.sh"
         dest: "{{ spectral_line_storage_tools_dir }}/transfer_baseband.sh"
         mode: "0755"
+
+    - name: Install the Python display scripts and their local imports
+      copy:
+        src: "{{ playbook_dir }}/../scripts/{{ item }}"
+        dest: "{{ spectral_line_storage_tools_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - dump_spectrum_header.py
+        - dump_vdif_header.py
+        - plot_continuum_time.py
+        - observation_paths.py
+        - plot_vdif_spectrum.py
+
+    - name: Check the installed baseband script syntax
+      command:
+        argv:
+          - /bin/bash
+          - -n
+          - "{{ spectral_line_storage_tools_dir }}/transfer_baseband.sh"
+      changed_when: false
+
+    - name: Check installed Python display entry points and imports
+      command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ spectral_line_storage_tools_dir }}/{{ item }}"
+          - --help
+      loop:
+        - dump_spectrum_header.py
+        - dump_vdif_header.py
+        - plot_continuum_time.py
+      changed_when: false
 
 - name: Remove the controller source archive
   hosts: localhost

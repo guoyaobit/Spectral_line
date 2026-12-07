@@ -78,6 +78,20 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml \
 
 ## Deploy and compile
 
+The default deployment also installs the display scripts and their
+dependencies on storage hosts listed in the inventory. Use `--tags storage`
+only to update the storage tools without deploying the GPU nodes:
+
+```sh
+ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags storage
+```
+
+The storage play uses the `store_node` or `spectral_line_storage_servers`
+inventory group. It installs the tools in `/opt/Spectral_line_tools/` and
+checks the shell syntax and Python entry points. See the
+[display script instructions](../scripts/README-display.md) for calls from
+the display node.
+
 From the repository root on the controller, run:
 
 ```sh
