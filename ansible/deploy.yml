@@ -79,9 +79,11 @@
           - ./config.yaml
       when: spectral_line_update_only | default(false) | bool
 
-    - name: Install ZeroMQ development files for the code update
+    - name: Install dependencies for the code update
       apt:
-        name: libzmq3-dev
+        name:
+          - libzmq3-dev
+          - rsync
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -182,7 +184,7 @@
     - name: Configure kernel and network tuning
       include_tasks: tasks/configure-sysctl.yml
 
-    - name: Install build dependencies
+    - name: Install build and runtime dependencies
       apt:
         name:
           - build-essential
@@ -202,6 +204,7 @@
           - python3-pyelftools
           - python3-setuptools
           - python3-venv
+          - rsync
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -357,6 +360,38 @@
     - name: Reload systemd
       systemd:
         daemon_reload: true
+
+- name: Prepare storage hosts for baseband collection
+  hosts: spectral_line_storage_servers
+  become: true
+  gather_facts: false
+  tags:
+    - storage
+
+  vars:
+    spectral_line_storage_tools_dir: /opt/Spectral_line_tools
+
+  tasks:
+    - name: Install baseband transfer tools
+      apt:
+        name:
+          - openssh-client
+          - rsync
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the storage tools directory
+      file:
+        path: "{{ spectral_line_storage_tools_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install the baseband collection script
+      copy:
+        src: "{{ playbook_dir }}/../scripts/transfer_baseband.sh"
+        dest: "{{ spectral_line_storage_tools_dir }}/transfer_baseband.sh"
+        mode: "0755"
 
 - name: Remove the controller source archive
   hosts: localhost

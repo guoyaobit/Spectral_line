@@ -98,7 +98,7 @@ Code-update mode requires `/opt/Spectral_line` to exist from an earlier full
 deployment. It preserves each server's deployed `config.yaml` and `.venv`,
 stops the receiver, deletes the previous build directory, creates a clean
 Meson build, compiles it with Ninja, and verifies `build/7mm`. It skips package
-installation, desktop changes, systemd unit installation, monitor changes, and
+installation beyond `libzmq3-dev` and `rsync`, desktop changes, systemd unit installation, monitor changes, and
 summary collection. The receiver is stopped before its executable is rebuilt
 and is left stopped for coordinated startup with `service-control.sh`.
 

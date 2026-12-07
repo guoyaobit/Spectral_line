@@ -1,6 +1,11 @@
 ---
 all:
   children:
+    spectral_line_storage_servers:
+      hosts:
+        storage-01:
+          ansible_host: 192.0.2.21
+          ansible_user: deploy
     spectral_line_servers:
       hosts:
         receiver-01:
