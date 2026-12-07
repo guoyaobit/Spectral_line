@@ -407,7 +407,6 @@
         - plot_spectrum_result.py
         - plot_baseband_result.py
         - plot_continuum_time.py
-        - make_class_onoff.py
         - observation_paths.py
         - parallel_plots.py
         - plot_vdif_spectrum.py

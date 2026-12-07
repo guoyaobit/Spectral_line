@@ -11,7 +11,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 from astropy.io import fits
 
-from make_class_onoff import spectral_dimensions
 from observation_paths import add_observation_arguments, observation_directory, observation_files
 from parallel_plots import render_plots
 
@@ -19,9 +18,9 @@ from parallel_plots import render_plots
 def plot_spectrum(path, row, output):
     with fits.open(path, memmap=True) as hdus:
         table = hdus["SINGLE DISH"]
-        nchan, nsub, npol = spectral_dimensions(table)
-        if nsub != 1 or npol < 2:
-            raise ValueError("expected one subband with XX and YY products")
+        nchan, nsub, npol = (int(table.header[key]) for key in ("NCHAN", "NSUBBAND", "NPOL"))
+        if nchan < 1 or nsub != 1 or npol < 2:
+            raise ValueError("expected positive channel count and one subband with XX and YY products")
         count = len(table.data)
         if count == 0:
             raise ValueError("no integration rows")
