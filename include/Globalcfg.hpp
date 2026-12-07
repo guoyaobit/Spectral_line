@@ -16,7 +16,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <spdlog/sinks/basic_file_sink.h>
 #include <thread>
 #include <timing.hpp>
 #include <vdif.hpp>
@@ -120,24 +119,11 @@ public:
   size_t ready_threads = 0;
   size_t total_threads = 0;
   void initlog() {
-    // Generate a timestamped log filename.
-    auto now = std::chrono::system_clock::now();
-    std::time_t t = std::chrono::system_clock::to_time_t(now);
-    std::tm tm = *std::localtime(&t);
-
-    std::ostringstream oss;
-    oss << "log_" << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S") << ".log";
-    std::string logfile = oss.str();
-
     spdlog::init_thread_pool(1 << 16, 1); // 64K queue, one worker thread
 
-    auto file_sink =
-        std::make_shared<spdlog::sinks::basic_file_sink_mt>(logfile, true);
-    auto stdout_sink = std::make_shared<spdlog::sinks::stdout_sink_mt>();
-    std::vector<spdlog::sink_ptr> log_sinks{file_sink, stdout_sink};
 
     logger_ = std::make_shared<spdlog::async_logger>(
-        "async_logger", log_sinks.begin(), log_sinks.end(),
+        "async_logger", std::make_shared<spdlog::sinks::stdout_sink_mt>(),
         spdlog::thread_pool(),
         spdlog::async_overflow_policy::block);
 
@@ -145,7 +131,6 @@ public:
     spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%^%l%$] %v");
     spdlog::set_level(spdlog::level::debug);
     spdlog::flush_every(std::chrono::seconds(1));
-    printf("Program started; log file: %s\n", logfile.c_str());
   }
   // Runtime defaults.
   bool Debug_mode = false;

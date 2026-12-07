@@ -369,9 +369,8 @@ sudo journalctl -u spectral-line.service -f
 
 `systemctl status` shows the service state and recent log lines. Use
 `journalctl -u spectral-line.service` for the complete journal, `-f` to follow
-new messages, or `--since today` to limit the time range. Receiver logs are
-written to both the systemd journal and timestamped `log_*.log` files under
-`/opt/Spectral_line`. Systemd does not automatically restart `7mm`; the
+new messages, or `--since today` to limit the time range. Systemd captures
+receiver console output in the journal. Systemd does not automatically restart `7mm`; the
 receiver process is expected to remain active until an explicit
 `systemctl stop spectral-line.service` terminates it. An unexpected exit is
 therefore visible as a failed or inactive service instead of a restart loop.
@@ -393,7 +392,30 @@ Before an observation, verify:
    4-bit/2-bit output with a compatible VDIF decoder that uses the header's
    bits-per-sample field.
 
-Logs are written to `log_YYYY-MM-DD_HH-MM-SS.log` in the working directory.
+When launched manually, the receiver writes its logs to the terminal.
+
+For persistent log archives on processing and Recorder hosts, use
+`systemd/90-spectral-line-journal.conf` as a journald drop-in. It stores the
+journal under `/var/log/journal`, sets a 64 GiB usage limit and a 10 GiB free-space
+target, and expires entries older than 365 days. Space limits can shorten
+retention. Journal files rotate at 128 MiB or after one day, with a
+file-count limit of 1024. Journald removes only archived files to enforce
+the count limit. This policy applies to the entire host journal, including kernel
+messages. Review it alongside any existing host policy before installation.
+
+```sh
+sudo install -D -m 0644 systemd/90-spectral-line-journal.conf /etc/systemd/journald.conf.d/90-spectral-line-journal.conf
+sudo systemctl restart systemd-journald
+sudo journalctl --flush
+journalctl --disk-usage
+```
+
+Use `journalctl -u spectral-line --since yesterday` or
+`journalctl -u spectral-line-recorder --since yesterday` to query the archive
+on the corresponding host. If rsyslog also writes `/var/log/syslog` or
+`/var/log/kern.log`, those files have their own retention policy and are
+outside the journal's space limit.
+
 The optional subband monitor publishes a recent VDIF frame to
 `/dev/shm/server_<ServerID>_stream_<stream>.bin`. A file is created only after
 its stream receives a valid packet; a subband with no input does not produce a

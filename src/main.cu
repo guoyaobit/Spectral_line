@@ -7,7 +7,6 @@
 #include <inttypes.h>
 #include <iostream>
 #include <pthread.h>
-#include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/spdlog.h>
 #include <stdint.h>
 #include <stdio.h>
