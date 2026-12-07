@@ -5,8 +5,8 @@
 在 Ansible 清单的 `store_node` 组中添加存储服务器，部署脚本也支持 `spectral_line_storage_servers`。
 可用 `ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags storage`
 单独部署存储端。部署后可以直接运行 `/opt/Spectral_line_tools/transfer_baseband.sh`，
-传参方式与下方示例相同。Ansible 使用管理网（存储端 `192.168.100.19`，
-处理节点 `192.168.100.20–25`）。基带汇总使用数据网，存储端从
+传参方式与下方示例相同。Ansible 使用管理网（存储端 `192.168.10.19`，
+处理节点 `192.168.10.20–25`）。基带汇总使用数据网，存储端从
 `192.168.101.11` 发起 SSH 连接，向处理节点 `192.168.101.20–25` 拉取文件。
 存储端运行账号需能通过这些数据网地址登录各处理节点。
 
