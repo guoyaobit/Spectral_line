@@ -362,7 +362,7 @@
         daemon_reload: true
 
 - name: Prepare storage hosts for baseband collection
-  hosts: spectral_line_storage_servers
+  hosts: store_node:spectral_line_storage_servers
   become: true
   gather_facts: false
   tags:

@@ -1,32 +1,33 @@
 ---
 all:
+  vars:
+    ansible_user: root
+    ansible_connection: ssh
+    ansible_python_interpreter: /usr/bin/python3
   children:
-    spectral_line_storage_servers:
+    store_node:
       hosts:
-        storage-01:
-          ansible_host: 192.0.2.21
-          ansible_user: deploy
+        STORAGE:
+          ansible_host: 192.168.100.19
     spectral_line_servers:
+      # Confirm each ID matches the deployed GPU config before running
+      # a full deployment or configure-subbands.yml.
       hosts:
-        receiver-01:
-          ansible_host: 192.0.2.11
-          ansible_user: deploy
+        GPU0:
+          ansible_host: 192.168.100.20
           spectral_line_server_id: 0
-          spectral_line_100g_interfaces:
-            - name: dpdk-port0
-              ip: 198.51.100.11
-              mac: 02:00:00:00:00:11
-            - name: dpdk-port1
-              ip: 198.51.100.12
-              mac: 02:00:00:00:00:12
-        receiver-02:
-          ansible_host: 192.0.2.12
-          ansible_user: deploy
+        GPU1:
+          ansible_host: 192.168.100.21
           spectral_line_server_id: 1
-          spectral_line_100g_interfaces:
-            - name: dpdk-port0
-              ip: 198.51.100.21
-              mac: 02:00:00:00:00:21
-            - name: dpdk-port1
-              ip: 198.51.100.22
-              mac: 02:00:00:00:00:22
+        GPU2:
+          ansible_host: 192.168.100.22
+          spectral_line_server_id: 2
+        GPU3:
+          ansible_host: 192.168.100.23
+          spectral_line_server_id: 3
+        GPU4:
+          ansible_host: 192.168.100.24
+          spectral_line_server_id: 4
+        GPU5:
+          ansible_host: 192.168.100.25
+          spectral_line_server_id: 5
