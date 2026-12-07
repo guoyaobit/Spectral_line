@@ -267,15 +267,18 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   the actual center frequency of channel 0 in `start_freq_hz`; consumers derive
   the exclusive cutoff as `start_freq_hz + n_channels * channel_bw_hz` and the
   final channel center as `start_freq_hz + (n_channels - 1) * channel_bw_hz`.
-- `subbands[].beam`: required beam label `A` or `B`. The eight entries must
-  be ordered as four adjacent A/B pairs. Both entries in a pair must have the
-  same enabled state and, when enabled, matching frequency ranges and windows.
+- `subbands[].beam`: required beam label `A` or `B` for listed entries.
+  List one to eight input slots in hardware order. Unlisted trailing slots
+  are disabled automatically. Use explicit disabled entries for skipped slots
+  before a later enabled slot. Beam labels, enabled states, frequency ranges, and
+  windows can be configured independently. Two enabled adjacent slots that
+  share a global subband ID must use distinct beam labels.
   A missing or invalid beam causes configuration validation to fail.
   Spectrum protocol version 3 writes this value to
   `spectrum_header.beam_id`, where `0` means beam A and `1` means beam B. The
   field retains its original offset. The packed header is 103 bytes, including
   an explicit integration start time; sender and Recorder must both use v3.
-  Adjacent A/B configuration entries share one physical subband ID. The sender
+  Adjacent configuration entries share one physical subband ID. The sender
   calculates the global `spectrum_header.subband_id` as
   `ServerID * 4 + local_config_index / 2`, producing IDs 0 through 31 across
   GPU0 through GPU7; `beam_id` keeps A and B distinct.

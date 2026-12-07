@@ -392,6 +392,10 @@ public:
       if (!config["subbands"] || !config["subbands"].IsSequence()) {
         throw std::runtime_error("Configuration is missing subbands");
       }
+      const size_t slot_count = max_streams / 2;
+      if (config["subbands"].size() == 0 ||
+          config["subbands"].size() > slot_count)
+        throw std::runtime_error("Configure between 1 and 8 subband entries");
       int subband_id = 0;
       for (const auto &sbNode : config["subbands"]) {
         SubbandConfig *sb = new SubbandConfig();
@@ -511,44 +515,23 @@ public:
         subbands.push_back(sb);
       }
 
-      if (subbands.size() != 8)
-        throw std::runtime_error(
-            "Exactly 8 subband/beam entries are required per server");
+      // DPDK indexes the fixed hardware slots. Unlisted trailing slots are
+      // disabled so shorter configurations retain the original port mapping.
+      while (subbands.size() < slot_count) {
+        auto *slot = new SubbandConfig{};
+        slot->subband_id = subbands.size();
+        slot->enable = false;
+        subbands.push_back(slot);
+      }
 
-      // The static layout is four physical subbands per server. Each
-      // physical subband is represented by adjacent A and B entries, which
-      // must describe the same frequency range and window layout.
-      for (size_t pair = 0; pair < 4; ++pair) {
-        const auto *beam_a = subbands[pair * 2];
-        const auto *beam_b = subbands[pair * 2 + 1];
-        if (beam_a->beam != BeamId::A || beam_b->beam != BeamId::B) {
+      // Adjacent input slots share a global subband ID. Two enabled slots
+      // with the same beam would collide in the Recorder's result identity.
+      for (size_t i = 0; i < subbands.size(); i += 2) {
+        const auto *first = subbands[i];
+        const auto *second = subbands[i + 1];
+        if (first->enable && second->enable && first->beam == second->beam)
           throw std::runtime_error(
-              "Subband entries must be ordered as A/B pairs");
-        }
-        if (beam_a->enable != beam_b->enable) {
-          throw std::runtime_error(
-              "Both beams in a physical subband must have the same enable state");
-        }
-        if (!beam_a->enable)
-          continue;
-        if (std::abs(beam_a->start_freq - beam_b->start_freq) > 0.5 ||
-            std::abs(beam_a->end_freq - beam_b->end_freq) > 0.5) {
-          throw std::runtime_error(
-              "A/B entries in a physical subband must have the same frequency range");
-        }
-        if (beam_a->windows.size() != beam_b->windows.size()) {
-          throw std::runtime_error(
-              "A/B entries in a physical subband must have the same windows");
-        }
-        for (size_t window = 0; window < beam_a->windows.size(); ++window) {
-          if (std::abs(beam_a->windows[window]->start_freq -
-                       beam_b->windows[window]->start_freq) > 0.5 ||
-              std::abs(beam_a->windows[window]->end_freq -
-                       beam_b->windows[window]->end_freq) > 0.5) {
-            throw std::runtime_error(
-                "A/B entries in a physical subband must have matching window frequencies");
-          }
-        }
+              "Enabled entries sharing a global subband ID must use distinct beam IDs");
       }
     } catch (const std::exception &e) {
       logger_->error("Configuration parsing failed: {}", e.what());
