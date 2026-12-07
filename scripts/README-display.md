@@ -7,6 +7,9 @@
 Python 脚本默认在 `/data` 查找观测目录，
 也可用 `--storage-root` 指定其他根目录。
 
+谱线和基带的默认结果图沿用原始数据文件的主名，将
+`.sdfits` 或 `.vdif` 换成 `.png`，并在对应的图片目录中保留原始相对路径。
+
 | 功能 | 执行位置 | 显控读取的结果 |
 | --- | --- | --- |
 | 汇总基带文件 | SSH 到存储服务器执行 | 退出码和传输日志 |
@@ -79,6 +82,8 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 这用于直接查看观测结果，图中的功率单位为仪器单位。标准输出返回包含
 `observation_id` 和 `plots` 的 JSON，图片保存在 STORAGE 的
 `/data/<Observation_ID>/spectrum_plots/`，返回路径相对于观测目录。
+例如 `510-514MHz_sb00_A_w0.sdfits` 对应
+`spectrum_plots/510-514MHz_sb00_A_w0.png`。
 
 ## 5. 绘制基带首帧频谱图
 
