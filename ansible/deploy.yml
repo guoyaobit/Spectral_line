@@ -404,8 +404,12 @@
       loop:
         - dump_spectrum_header.py
         - dump_vdif_header.py
+        - plot_spectrum_result.py
+        - plot_baseband_result.py
         - plot_continuum_time.py
+        - make_class_onoff.py
         - observation_paths.py
+        - parallel_plots.py
         - plot_vdif_spectrum.py
 
     - name: Check the installed baseband script syntax
@@ -426,6 +430,8 @@
       loop:
         - dump_spectrum_header.py
         - dump_vdif_header.py
+        - plot_spectrum_result.py
+        - plot_baseband_result.py
         - plot_continuum_time.py
       changed_when: false
 

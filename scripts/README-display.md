@@ -2,7 +2,7 @@
 
 以下命令均在显控节点发起，通过 SSH 连接存储服务器 STORAGE
 （`manager@192.168.10.19`）。命令中的输入数据路径是 STORAGE 上的路径。
-四项功能均接受 `--observation-id`，其值与录制时使用的 `Observation_ID` 一致。
+所有脚本均接受 `--observation-id`，其值与录制时使用的 `Observation_ID` 一致。
 脚本统一位于 STORAGE 的 `/opt/Spectral_line_tools/`。
 Python 脚本默认在 `/data` 查找观测目录，
 也可用 `--storage-root` 指定其他根目录。
@@ -12,7 +12,9 @@ Python 脚本默认在 `/data` 查找观测目录，
 | 汇总基带文件 | SSH 到存储服务器执行 | 退出码和传输日志 |
 | 读取谱线头信息 | SSH 到存储服务器执行 | 标准输出中的一个 JSON 对象 |
 | 读取基带帧头 | SSH 到存储服务器执行 | 标准输出中每帧一行 JSON |
-| 绘制总功率时序图 | SSH 到存储服务器执行 | 生成 PNG 后取回显控节点 |
+| 绘制谱线频谱图 | SSH 到存储服务器执行 | 每个 SDFITS 文件一张 PNG，标准输出返回文件列表 |
+| 绘制基带频谱图 | SSH 到存储服务器执行 | 每个 VDIF 文件的首帧一张 PNG，标准输出返回文件列表 |
+| 绘制总功率时序图 | SSH 到存储服务器执行 | PNG 保存在存储服务器 |
 
 ## 1. 汇总基带数据
 
@@ -63,14 +65,44 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 递归读取该观测目录下的 `.vdif`。标准输出每帧一行 JSON，包含文件相对路径 `file`、
 帧偏移、帧号、线程号和量化位数。省略 `--count` 时读取每个文件的首帧。
 
-## 4. 绘制总功率时序图
+## 4. 绘制谱线频谱图
 
 ~~~sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
-  '/usr/bin/python3 /opt/Spectral_line_tools/plot_continuum_time.py --observation-id scan001' &&
-scp -o BatchMode=yes manager@192.168.10.19:/data/scan001/continuum.png ./scan001-continuum.png
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_spectrum_result.py --observation-id scan001'
 ~~~
 
-脚本读取观测目录中的 `tp.fits`，生成同目录的 `continuum.png`。
-绘图成功后，`scp` 将其取回显控节点，显控读取本地
-`./scan001-continuum.png`。横轴为 UTC 积分开始时刻，纵轴为累计总功率，有效积分以散点显示。
+每个 SDFITS 文件生成一张频谱图，横轴是文件频率轴（MHz），纵轴是 XX、YY
+累计功率。默认逐通道累加文件中的所有积分行，要求各行频率轴一致。
+需要查看单条积分时可用 `--row`，行号从 0 开始。
+例如 `--row 0` 生成以 `_row0.png` 结尾的图片。
+这用于直接查看观测结果，图中的功率单位为仪器单位。标准输出返回包含
+`observation_id` 和 `plots` 的 JSON，图片保存在 STORAGE 的
+`/data/<Observation_ID>/spectrum_plots/`，返回路径相对于观测目录。
+
+## 5. 绘制基带首帧频谱图
+
+~~~sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_baseband_result.py --observation-id scan001'
+~~~
+
+每个 VDIF 文件只读取第一帧，对 4096 个复采样点计算频谱。横轴为基带频率偏移
+（MHz），纵轴为功率谱密度（dBFS/Hz）。如果首帧无效，脚本报告错误。
+标准输出返回 `observation_id` 和 `plots`。图片保存在 STORAGE 的
+`/data/<Observation_ID>/baseband_plots/`，并保留输入文件的相对目录，
+例如 `baseband_plots/GPU0/384-640MHz_sb00_AX_0000.png`。
+
+谱线和基带默认使用 STORAGE 上进程可用的全部逻辑 CPU，每个绘图进程一次处理一个文件。
+实际并发数自动取可用逻辑 CPU 数与待绘文件数的较小值。
+
+## 6. 绘制连续谱总功率时序图
+
+~~~sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_continuum_time.py --observation-id scan001'
+~~~
+
+脚本读取观测目录中的 `tp.fits`，图片保存在 STORAGE 的
+`/data/<Observation_ID>/continuum.png`。横轴为 UTC 积分开始时刻，
+纵轴为累计总功率，有效积分以散点显示。
