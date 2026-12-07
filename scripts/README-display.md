@@ -75,7 +75,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_spectrum_result.py --observation-id scan001'
 ~~~
 
-每个 SDFITS 文件生成一张频谱图。横轴显示通道中心频率（MHz），纵轴显示 XX、YY
+每个 SDFITS 文件生成一张频谱图。横轴显示通道中心频率（`Frequency (MHz)`），纵轴显示 XX、YY
 积分累计功率（`Power (a.u.)`），两轴均显示主刻度网格。默认逐通道累加文件中的所有积分行，
 要求各行频率轴一致。
 需要查看单条积分时可用 `--row`，行号从 0 开始。
@@ -93,8 +93,9 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_baseband_result.py --observation-id scan001'
 ~~~
 
-每个 VDIF 文件只读取第一帧，对 4096 个复采样点计算频谱。横轴为基带频率偏移
-（MHz），纵轴为功率谱密度（dBFS/Hz）。如果首帧无效，脚本报告错误。
+每个 VDIF 文件只读取第一帧，对 4096 个复采样点计算频谱。横轴为频率
+（`Frequency (MHz)`，基带中心为 0），纵轴为每个 FFT 频点的功率（`Power (dBFS)`），
+两轴均显示主刻度网格。如果首帧无效，脚本报告错误。
 标准输出返回 `observation_id` 和 `plots`。图片保存在 STORAGE 的
 `/data/<Observation_ID>/baseband_plots/`，并保留输入文件的相对目录，
 例如 `baseband_plots/GPU0/384-640MHz_sb00_AX_0000.png`。

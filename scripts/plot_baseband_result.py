@@ -15,7 +15,8 @@ def render_baseband(task):
         # Recorder frames contain 4096 complex samples at all supported widths.
         spectrum = calculate_spectrum([path], nfft=4096, max_frames=1)
         output.parent.mkdir(parents=True, exist_ok=True)
-        plot_spectrum(spectrum, output, None, "upper", "VDIF first-frame spectrum")
+        plot_spectrum(spectrum, output, None, "upper", "VDIF first-frame spectrum",
+                      power_per_bin=True)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
     return relative.as_posix()

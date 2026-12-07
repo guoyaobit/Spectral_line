@@ -55,7 +55,7 @@ def plot_spectrum(path, row, output):
             ax.plot(frequency_mhz, power[:, 1], label="YY")
             ax.ticklabel_format(axis="x", style="plain", useOffset=False)
             ax.set(
-                xlabel="Channel center frequency (MHz)",
+                xlabel="Frequency (MHz)",
                 ylabel="Power (a.u.)",
             )
             ax.set_axisbelow(True)

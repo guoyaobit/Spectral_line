@@ -287,7 +287,7 @@ def frequency_axis(
     sideband: str,
 ) -> tuple[np.ndarray, str]:
     if center_frequency_hz is None:
-        return baseband_hz / 1e6, "Baseband frequency offset (MHz)"
+        return baseband_hz / 1e6, "Frequency offset (MHz)"
     sign = 1.0 if sideband == "upper" else -1.0
     return (center_frequency_hz + sign * baseband_hz) / 1e6, "Frequency (MHz)"
 
@@ -298,6 +298,8 @@ def plot_spectrum(
     center_frequency_hz: float | None,
     sideband: str,
     title: str | None,
+    *,
+    power_per_bin: bool = False,
 ) -> None:
     if output.suffix.lower() == ".html":
         write_interactive_html(
@@ -320,12 +322,21 @@ def plot_spectrum(
         result.frequency_hz, center_frequency_hz, sideband
     )
     order = np.argsort(x)
+    power = result.psd_dbfs_hz
+    ylabel = "PSD (dBFS/Hz)"
+    if power_per_bin:
+        bin_width_hz = result.frequency_hz[1] - result.frequency_hz[0]
+        power = power + 10.0 * np.log10(bin_width_hz)
+        xlabel = "Frequency (MHz)"
+        ylabel = "Power (dBFS)"
     figure, axis = plt.subplots(figsize=(12, 6), constrained_layout=True)
-    axis.plot(x[order], result.psd_dbfs_hz[order], linewidth=0.75)
+    axis.plot(x[order], power[order], linewidth=0.75)
     axis.set_xlabel(xlabel)
-    axis.set_ylabel("Power spectral density (dBFS/Hz)")
+    axis.set_ylabel(ylabel)
     axis.set_title(title or "VDIF complex baseband spectrum")
-    axis.grid(True, alpha=0.25)
+    axis.ticklabel_format(axis="x", style="plain", useOffset=False)
+    axis.set_axisbelow(True)
+    axis.grid(True, which="major", axis="both", color="0.85", linewidth=0.7)
     axis.text(
         0.01,
         0.02,
