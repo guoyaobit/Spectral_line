@@ -421,6 +421,15 @@ public:
           subbands.push_back(sb);
           continue;
         }
+        // The Recorder uses beam_id to distinguish slots sharing a subband ID.
+        if (sb->subband_id % 2 == 1 && subbands.back()->enable &&
+            subbands.back()->beam == sb->beam) {
+          sb->beam = sb->beam == BeamId::A ? BeamId::B : BeamId::A;
+          const std::string configured_beam = beam_name;
+          beam_name = sb->beam == BeamId::A ? "A" : "B";
+          logger_->warn("Input slot {}: configured beam {} is shared by both enabled slots; using {} as the output label",
+                        sb->subband_id, configured_beam, beam_name);
+        }
         sb->gpu_id = sbNode["gpu_id"].as<int>();
         sb->start_freq = sbNode["start_freq"].as<double>();
         sb->end_freq = sbNode["end_freq"].as<double>();
@@ -524,15 +533,6 @@ public:
         subbands.push_back(slot);
       }
 
-      // Adjacent input slots share a global subband ID. Two enabled slots
-      // with the same beam would collide in the Recorder's result identity.
-      for (size_t i = 0; i < subbands.size(); i += 2) {
-        const auto *first = subbands[i];
-        const auto *second = subbands[i + 1];
-        if (first->enable && second->enable && first->beam == second->beam)
-          throw std::runtime_error(
-              "Enabled entries sharing a global subband ID must use distinct beam IDs");
-      }
     } catch (const std::exception &e) {
       logger_->error("Configuration parsing failed: {}", e.what());
       return false;

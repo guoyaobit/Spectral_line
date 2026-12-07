@@ -271,10 +271,11 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   List one to eight input slots in hardware order. Unlisted trailing slots
   are disabled automatically. Use explicit disabled entries for skipped slots
   before a later enabled slot. Beam labels, enabled states, frequency ranges, and
-  windows can be configured independently. Two enabled adjacent slots that
-  share a global subband ID must use distinct beam labels.
+  windows can be configured independently. If two enabled adjacent slots share
+  the same configured beam label, the second uses the other label in the
+  output and a startup warning reports the assignment.
   A missing or invalid beam causes configuration validation to fail.
-  Spectrum protocol version 3 writes this value to
+  Spectrum protocol version 3 writes the effective output label to
   `spectrum_header.beam_id`, where `0` means beam A and `1` means beam B. The
   field retains its original offset. The packed header is 103 bytes, including
   an explicit integration start time; sender and Recorder must both use v3.
