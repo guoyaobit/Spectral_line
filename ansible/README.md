@@ -112,8 +112,9 @@ Code-update mode requires `/opt/Spectral_line` to exist from an earlier full
 deployment. It preserves each server's deployed `config.yaml` and `.venv`,
 stops the receiver, deletes the previous build directory, creates a clean
 Meson build, compiles it with Ninja, and verifies `build/7mm`. It skips package
-installation beyond `libzmq3-dev` and `rsync`, desktop changes, systemd unit installation, monitor changes, and
-summary collection. The receiver is stopped before its executable is rebuilt
+installation beyond `libzmq3-dev` and `rsync` on processing nodes, desktop
+changes, systemd unit installation, monitor changes, and summary collection.
+The storage tools play still runs for selected storage hosts. The receiver is stopped before its executable is rebuilt
 and is left stopped for coordinated startup with `service-control.sh`.
 
 The deployment switches every receiver to `multi-user.target` and stops its
@@ -211,8 +212,9 @@ configured on Recorder.
 | `GPU6.yaml` | server7 / 6 | 10.17.16.23 | 36032–36288, 36288–36544 | 10.17.16.24 | 36544–36800, 36800–37056 |
 | `GPU7.yaml` | server8 / 7 | 10.17.16.25 | 37056–37312, 37312–37568 | 10.17.16.26 | 37568–37824, 37824–38080 |
 
-These ranges are RF, not IF. Each 100G interface carries two 256 MHz frequency
-bands, each represented by beams A/B (four YAML entries), in this order:
+These ranges are RF. In the supplied production configuration each 100G
+interface carries two 256 MHz frequency bands, each represented by beams A/B
+(four YAML entries), in this order:
 
 | Input UDP pair | Beam | Polarisation | Frequency selection |
 |---|:---:|:---:|---|
@@ -221,7 +223,9 @@ bands, each represented by beams A/B (four YAML entries), in this order:
 | 60004/60005 | A | V/H | second start frequency |
 | 60006/60007 | B | V/H | second start frequency |
 
-Both 100G interfaces therefore produce eight `subbands` entries per server.
+The production YAML uses eight `subbands` entries per server. Test
+configurations may omit trailing slots and configure the listed slots
+independently. The list position still determines the input UDP pair.
 The configured `subbands[].port` values remain outgoing ZeroMQ/TCP result ports
 `60000–60007`; they are not the fixed input UDP pairs in the table above.
 

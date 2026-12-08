@@ -5,12 +5,14 @@
 - `server1` through `server8` correspond to GPU0 through GPU7, with `ServerID`
   0 through 7. These identify servers, not the local CUDA `gpu_id`.
 - The supplied YAML files use the allocation workbook's RF frequencies in Hz.
-  The root `config.yaml` defaults to GPU0/server1. Each node processes four
-  256 MHz frequency bands, each with beams A/B and two polarization inputs.
+  The root `config.yaml` defaults to GPU0/server1. The supplied production
+  layout has four 256 MHz subband IDs per node, each with two beam slots and
+  two polarization inputs per slot. Test configurations can omit trailing
+  slots and choose the frequency windows independently.
 - Spectral output remains four accumulated backend products per channel:
   XX, YY, Re(X)*Im(Y), Im(X)*Re(Y). No selectable `output_type` is implemented.
   These last two products are not complete complex cross-correlation or Stokes U/V.
-- Results use the 24-byte transport header and 103-byte version-3 spectrum
+- Results use the 24-byte version-2 transport header and 103-byte version-3 spectrum
   header over ZeroMQ/TCP. Input UDP ports and result TCP ports are independent.
 - New local and Recorder SDFITS files use `FREQTYPE=RF`. The writers do not
   convert IF to RF. Historical files retain their original frequency metadata.
@@ -29,6 +31,7 @@
 | [Result data format](result-data-format.md) | Message boundaries, headers, timestamps, products and payload sizes |
 | [Local SDFITS](local-sdfits.md) | Local disk queue, metadata, DATA layout and Recorder compatibility |
 | [ON/OFF reduction](sdfits-onoff.md) | Calibration, RF versus historical IF, smoothing, Python plots and CLASS export |
+| [Display integration](../scripts/README-display.md) | STORAGE script calls, data collection, JSON responses and plots |
 
 The separate `Spectral_Line_Recorder` repository contains its own `README.md`,
 `SDFITS_REDUCTION.md` and `systemd/spectral-line-recorder.service`. Its systemd

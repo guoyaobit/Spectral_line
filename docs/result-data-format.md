@@ -102,8 +102,10 @@ Recorder 和本地 SDFITS 的 `TIME`、首行 `DATE-OBS/MJD-OBS/STTMJD` 使用�
 subband_id = ServerID * 4 + local_subband_id / 2
 ```
 
-其中相邻的本机子带配置对应同一频率子带的波束 A/B，所以一台服务器产生 4 个全局
-子带编号。`subband_id` 与 ZeroMQ/TCP 端口号没有换算关系。
+每两个相邻的本机配置槽位共享一个全局子带编号，每台服务器最多使用 4 个编号。
+各槽位的频率范围和输出窗口独立配置。如果两条启用的相邻槽位声明了相同波束，
+后一个槽位会使用另一个输出波束标识，并记录启动警告。
+`subband_id` 与 ZeroMQ/TCP 端口号没有换算关系。
 
 时间戳是整个积分周期中心对应的 UTC Unix 纳秒数，来源于 VDIF 包头，并已补偿 PFB
 群时延和 UTC 闰秒。它不是消息到达 Recorder 的系统时间。

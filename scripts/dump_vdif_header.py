@@ -75,11 +75,32 @@ def parse_vdif_header(data: bytes) -> VdifHeader:
     )
 
 
+def first_parts(paths):
+    first = {}
+    for path in paths:
+        match = re.fullmatch(
+            r"(.+MHz_sb\d+_[AB][XY])_(\d{4,})|(.+_sb\d+_[AB]_[XY])_part(\d{4,})",
+            path.stem,
+        )
+        if match:
+            current, current_part, legacy, legacy_part = match.groups()
+            key = path.parent, current or legacy
+            part = int(current_part or legacy_part)
+        else:
+            key = path.parent, path.name
+            part = 0
+        if key not in first or part < first[key][0]:
+            first[key] = part, path
+    return sorted(path for _, path in first.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, nargs="?")
     add_observation_arguments(parser)
     parser.add_argument("--count", type=int, default=1)
+    parser.add_argument("--all-parts", action="store_true",
+                        help="Read every VDIF part in observation mode")
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
@@ -89,6 +110,8 @@ def main():
     if args.observation_id is not None:
         directory = observation_directory(parser, args)
         paths = observation_files(parser, directory, "**/*.vdif")
+        if not args.all_parts:
+            paths = first_parts(paths)
     else:
         paths = [args.file]
     for path in paths:

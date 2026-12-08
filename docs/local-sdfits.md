@@ -34,7 +34,8 @@ name locally. This is suitable for manual tests, but its creation time may not
 exactly match the directory independently created by the Recorder.
 
 The top-level `object` and `source_on` keys match Recorder. `source_on`
-controls the `ON` or `OFF` filename component and SDFITS `SRCSTATE`. Set it to `false`
+controls SDFITS `SRCSTATE` and the ON/OFF component of the automatic observation
+directory name. Set it to `false`
 for the reference-sky scan. `queue_mb` is a shared queue limit in MiB for all
 local subband/beam/window files, not a per-file allocation or disk write batch
 size. The default 2048 means 2 GiB of queued payload. When the disk
@@ -88,7 +89,7 @@ Both projects use these identical names and units:
 | Configuration key | SDFITS field |
 | --- | --- |
 | `object` | `OBJECT` |
-| `source_on` | `SRCSTATE` and ON/OFF filenames |
+| `source_on` | `SRCSTATE` |
 | `sdfits_metadata.telescope` | `TELESCOP` |
 | `sdfits_metadata.instrument` | `INSTRUME` |
 | `sdfits_metadata.ra_deg` | `CRVAL4`, ICRS degrees |
@@ -109,7 +110,9 @@ the following are identical between local and Recorder output:
 - 21 table columns, including `NOISE`;
 - `DATA` element type and `(NPOL, NSUBBAND, NCHAN, 1, 1)` TDIM order;
 - one row per integration and four-float backend-product payload per channel;
-- output filename convention.
+- output filename convention, for example `510-514MHz_sb00_A_w0.sdfits` for
+  window 0 of subband 00, beam A. The frequency range is the output window
+  range in MHz, with an exclusive upper bound.
 
 When supplying an `Observation_ID`, use a fresh value for each observation.
 If the target SDFITS file already exists, both writers log a warning once and

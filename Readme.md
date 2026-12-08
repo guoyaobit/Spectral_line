@@ -18,8 +18,10 @@ program; runtime settings remain in `config.yaml` and `ansible/configs/GPU*.yaml
 
 See [docs/result-data-format.md](docs/result-data-format.md) for the exact
 ZeroMQ result-message layout, header fields, validation rules, spectrum and
-continuum payload definitions, frequency coordinates, and receiver validation
-rules.
+continuum payload definitions, and frequency coordinates.
+
+See the [display integration guide](scripts/README-display.md) for collecting
+baseband files, reading headers, and generating result plots on STORAGE.
 
 Each of the two 100G DPDK interfaces receives UDP destination ports
 `60000–60007`. Ports `60000/60001` carry X/Y polarisation for one subband,
@@ -125,7 +127,7 @@ from one file (or consecutive rotated parts) with:
 
 ```sh
 python scripts/plot_vdif_spectrum.py \
-  7mm_sb00_A_X_part0000.vdif \
+  384-640MHz_sb00_AX_0000.vdif \
   --center-frequency-hz 512e6 \
   --csv sb00_A_X_spectrum.csv
 ```

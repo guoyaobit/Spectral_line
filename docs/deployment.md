@@ -148,8 +148,8 @@ ansible -i ansible/inventory.yml spectral_line_servers -m ping
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10
 ```
 
-To update and compile code on servers that have already been deployed, without
-repeating package installation or service provisioning, use:
+To update and compile code on processing nodes that have already been
+deployed, use:
 
 ```sh
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10 \
@@ -158,11 +158,17 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10 \
 
 This mode preserves the remote `config.yaml` and `.venv`, stops the receiver,
 deletes the previous `build` directory, creates a clean Meson build, compiles
-it with `ninja -C build`, verifies `build/7mm`, and skips dependency
-installation, desktop settings, systemd unit installation, monitor changes,
-and summary generation. It leaves the receiver stopped for coordinated cluster
-startup. Full deployments also remove the previous build directory before
+it with `ninja -C build`, and verifies `build/7mm`. It ensures
+`libzmq3-dev` and `rsync` are installed on processing nodes. It skips desktop
+settings, systemd unit and monitor changes, and summary generation. It leaves
+the receiver stopped for coordinated startup. Full deployments also remove the previous build directory before
 running `meson setup build` and `ninja -C build`.
+
+Both modes deploy display tools to hosts in `store_node` or
+`spectral_line_storage_servers` when included in the inventory selection.
+Use `--tags storage` to deploy only those tools and their dependencies.
+That play does not build or restart Recorder. See the
+[display integration guide](../scripts/README-display.md) for commands.
 
 The playbook stops the graphical display manager on every receiver and changes
 the default boot target to `multi-user.target`. This leaves SSH, networking,
