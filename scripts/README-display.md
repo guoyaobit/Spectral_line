@@ -20,7 +20,7 @@
 | 读取基带帧头 | `dump_vdif_header.py` | 每帧一行 JSON |
 | 绘制谱线频谱 | `plot_spectrum_result.py` | PNG 和图片路径列表 |
 | 绘制基带频谱 | `plot_baseband_result.py` | PNG 和图片路径列表 |
-| 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG |
+| 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG 和图片路径列表 |
 
 ## 1. 汇总基带数据
 
@@ -107,7 +107,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 图片写入 STORAGE 的 `/data/scan001/baseband_plots/`，保留来源目录和文件主名，例如
 `baseband_plots/GPU0/384-640MHz_sb00_AX_0000.png`。
 
-谱线和基带绘图成功时，标准输出均返回含有 `observation_id` 和 `plots` 的 JSON。
+三种绘图成功时，标准输出均返回含有 `observation_id` 和 `plots` 的 JSON。
 `plots` 中的路径相对于观测目录。两种绘图按文件并行，进程数由可用 CPU 和待绘文件数量决定。
 
 ## 6. 绘制连续谱总功率时序图
@@ -121,4 +121,5 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 默认路径为 `/data/<Observation_ID>/tp.png`。若目录内只有一个旧版
 `continuum_*.fits` 且没有 `tp.fits`，则使用该文件并生成同名 PNG。
 横轴为 UTC 积分开始时刻，纵轴为累计总功率，所有有效积分以同组散点绘制。
-显控在命令成功退出后读取对应图片。
+标准输出示例为 `{"observation_id":"scan001","plots":["tp.png"]}`。
+显控在命令成功退出后，根据观测目录和返回的相对路径读取图片。

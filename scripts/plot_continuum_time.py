@@ -2,6 +2,7 @@
 """Plot Recorder CONTINUUM FITS data against UTC time."""
 
 import argparse
+import json
 import re
 from pathlib import Path
 
@@ -71,6 +72,9 @@ def main():
         fig.autofmt_xdate()
         fig.savefig(output_png, dpi=150, bbox_inches="tight")
         plt.close(fig)
+    plot_path = (output_png.relative_to(directory).as_posix()
+                 if args.observation_id is not None else Path(output_png).as_posix())
+    print(json.dumps({"observation_id": args.observation_id, "plots": [plot_path]}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
