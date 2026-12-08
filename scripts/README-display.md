@@ -18,8 +18,8 @@
 | 操作 | 脚本 | 结果 |
 | --- | --- | --- |
 | 汇总基带 | `transfer_baseband.sh` | VDIF 文件和传输日志 |
-| 读取谱线头 | `dump_spectrum_header.py` | 一个 JSON 对象 |
-| 读取基带帧头 | `dump_vdif_header.py` | 默认每组 VDIF 分卷返回一条首帧 JSON |
+| 读取谱线头 | `dump_spectrum_header.py` | 默认每个 SDFITS 文件返回一项首条积分的头信息（JSON 数组 `files` 中的一项） |
+| 读取基带帧头 | `dump_vdif_header.py` | 默认每组 VDIF 分卷返回一项首帧头信息（JSON Lines 中的一行） |
 | 绘制谱线频谱 | `plot_spectrum_result.py` | PNG 和图片路径列表 |
 | 绘制基带频谱 | `plot_baseband_result.py` | PNG 和图片路径列表 |
 | 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG 和图片路径列表 |
@@ -67,7 +67,8 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/dump_spectrum_header.py --observation-id scan001'
 ~~~
 
-递归读取观测目录中的 `.sdfits`。标准输出包含 `observation_id` 和 `files`。
+按观测编号查询时，脚本递归读取观测目录中的 `.sdfits`。
+标准输出返回一个 JSON 对象，包含 `observation_id` 和 `files`，每个文件在数组中占一项。
 `files` 的每项包括：
 
 | 字段 | 含义 |
