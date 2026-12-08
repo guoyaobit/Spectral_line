@@ -396,7 +396,7 @@
         dest: "{{ spectral_line_storage_tools_dir }}/transfer_baseband.sh"
         mode: "0755"
 
-    - name: Install the Python display scripts and their local imports
+    - name: Install standalone Python display scripts
       copy:
         src: "{{ playbook_dir }}/../scripts/{{ item }}"
         dest: "{{ spectral_line_storage_tools_dir }}/{{ item }}"
@@ -407,9 +407,6 @@
         - plot_spectrum_result.py
         - plot_baseband_result.py
         - plot_continuum_time.py
-        - observation_paths.py
-        - parallel_plots.py
-        - plot_vdif_spectrum.py
 
     - name: Check the installed baseband script syntax
       command:

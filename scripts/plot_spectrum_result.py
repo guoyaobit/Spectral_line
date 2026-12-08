@@ -2,6 +2,10 @@
 """Plot accumulated XX and YY power per Recorder SDFITS file."""
 
 import argparse
+import re
+import os
+import sys
+from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 
@@ -11,8 +15,42 @@ import matplotlib.pyplot as plt
 import numpy as np
 from astropy.io import fits
 
-from observation_paths import add_observation_arguments, observation_directory, observation_files
-from parallel_plots import render_plots
+
+def observation_directory(parser, args):
+    identifier = args.observation_id
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier) or identifier in (".", ".."):
+        parser.error("invalid observation ID")
+    directory = Path(args.storage_root) / identifier
+    if not directory.is_dir():
+        parser.error(f"observation directory not found: {directory}")
+    return directory
+
+
+def add_observation_arguments(parser):
+    parser.add_argument("--observation-id", help="Observation_ID used as the directory name")
+    parser.add_argument("--storage-root", default="/data")
+
+
+def observation_files(parser, directory, pattern):
+    paths = sorted(path for path in directory.glob(pattern) if path.is_file())
+    if not paths:
+        parser.error(f"no files matching {pattern} in {directory}")
+    return paths
+
+
+def render_plots(parser, render, tasks):
+    available = (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                 else os.cpu_count() or 1)
+    try:
+        workers = min(available, len(tasks))
+        if sys.platform == "win32":
+            workers = min(workers, 61)
+        if workers <= 1:
+            return [render(task) for task in tasks]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(render, tasks))
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        parser.error(str(exc))
 
 
 def plot_spectrum(path, row, output):

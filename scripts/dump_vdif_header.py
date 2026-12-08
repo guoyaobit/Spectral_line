@@ -2,12 +2,77 @@
 """Print recorded VDIF frame headers as JSON lines."""
 
 import argparse
+import re
+import dataclasses
+import struct
 from dataclasses import asdict
 import json
 from pathlib import Path
 
-from plot_vdif_spectrum import VDIF_HEADER_BYTES, parse_vdif_header
-from observation_paths import add_observation_arguments, observation_directory, observation_files
+
+def observation_directory(parser, args):
+    identifier = args.observation_id
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier) or identifier in (".", ".."):
+        parser.error("invalid observation ID")
+    directory = Path(args.storage_root) / identifier
+    if not directory.is_dir():
+        parser.error(f"observation directory not found: {directory}")
+    return directory
+
+
+def add_observation_arguments(parser):
+    parser.add_argument("--observation-id", help="Observation_ID used as the directory name")
+    parser.add_argument("--storage-root", default="/data")
+
+
+def observation_files(parser, directory, pattern):
+    paths = sorted(path for path in directory.glob(pattern) if path.is_file())
+    if not paths:
+        parser.error(f"no files matching {pattern} in {directory}")
+    return paths
+
+
+VDIF_HEADER_BYTES = 32
+
+
+@dataclasses.dataclass(frozen=True)
+class VdifHeader:
+    invalid: bool
+    legacy: bool
+    seconds_from_epoch: int
+    reference_epoch: int
+    frame_number: int
+    version: int
+    log2_channels: int
+    frame_bytes: int
+    station_id: int
+    thread_id: int
+    bits_per_sample: int
+    complex_data: bool
+    edv: int
+
+
+def parse_vdif_header(data: bytes) -> VdifHeader:
+    if len(data) != VDIF_HEADER_BYTES:
+        raise ValueError(
+            f"VDIF header is {len(data)} bytes, expected {VDIF_HEADER_BYTES}"
+        )
+    words = struct.unpack("<8I", data)
+    return VdifHeader(
+        invalid=bool((words[0] >> 31) & 1),
+        legacy=bool((words[0] >> 30) & 1),
+        seconds_from_epoch=words[0] & 0x3FFFFFFF,
+        reference_epoch=(words[1] >> 24) & 0x3F,
+        frame_number=words[1] & 0x00FFFFFF,
+        version=(words[2] >> 29) & 0x7,
+        log2_channels=(words[2] >> 24) & 0x1F,
+        frame_bytes=(words[2] & 0x00FFFFFF) * 8,
+        station_id=words[3] & 0xFFFF,
+        thread_id=(words[3] >> 16) & 0x03FF,
+        bits_per_sample=((words[3] >> 26) & 0x1F) + 1,
+        complex_data=bool((words[3] >> 31) & 1),
+        edv=(words[4] >> 24) & 0xFF,
+    )
 
 
 def main():

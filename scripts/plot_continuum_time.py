@@ -2,6 +2,8 @@
 """Plot Recorder CONTINUUM FITS data against UTC time."""
 
 import argparse
+import re
+from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
@@ -9,7 +11,28 @@ import matplotlib.pyplot as plt
 import numpy as np
 from astropy.io import fits
 from astropy.time import Time
-from observation_paths import add_observation_arguments, observation_directory, observation_files
+
+
+def observation_directory(parser, args):
+    identifier = args.observation_id
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier) or identifier in (".", ".."):
+        parser.error("invalid observation ID")
+    directory = Path(args.storage_root) / identifier
+    if not directory.is_dir():
+        parser.error(f"observation directory not found: {directory}")
+    return directory
+
+
+def add_observation_arguments(parser):
+    parser.add_argument("--observation-id", help="Observation_ID used as the directory name")
+    parser.add_argument("--storage-root", default="/data")
+
+
+def observation_files(parser, directory, pattern):
+    paths = sorted(path for path in directory.glob(pattern) if path.is_file())
+    if not paths:
+        parser.error(f"no files matching {pattern} in {directory}")
+    return paths
 
 
 def main():
@@ -28,7 +51,7 @@ def main():
             if len(candidates) != 1:
                 parser.error("multiple legacy continuum FITS files; specify a FITS path")
             fits_file = candidates[0]
-        output_png = directory / "continuum.png"
+        output_png = fits_file.with_suffix(".png")
     else:
         if args.fits_file is None or args.output_png is None:
             parser.error("specify FITS and PNG paths or --observation-id")
