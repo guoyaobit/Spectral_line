@@ -86,12 +86,24 @@
         daemon_reload: true
       when: spectral_line_removed_namespace.changed and not ansible_check_mode
 
+    - name: Look up the rsyslog account when the distribution provides one
+      getent:
+        database: passwd
+        key: syslog
+        fail_key: false
+
+    - name: Look up the log reader group when the distribution provides one
+      getent:
+        database: group
+        key: adm
+        fail_key: false
+
     - name: Create the receiver log directory
       file:
         path: /var/log/spectral-line
         state: directory
-        owner: syslog
-        group: adm
+        owner: "{{ 'syslog' if (ansible_facts.getent_passwd.syslog | default(none)) else 'root' }}"
+        group: "{{ 'adm' if (ansible_facts.getent_group.adm | default(none)) else 'root' }}"
         mode: "0750"
 
     - name: Install the receiver log archive and rotation policies
