@@ -1,0 +1,13 @@
+/var/log/spectral-line/receiver.log {
+    daily
+    maxsize 128M
+    rotate 365
+    maxage 365
+    missingok
+    notifempty
+    compress
+    delaycompress
+    postrotate
+        systemctl kill -s HUP rsyslog.service
+    endscript
+}

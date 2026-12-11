@@ -68,6 +68,56 @@
           {{ spectral_line_install_dir }}. Run a full deployment first.
       when: spectral_line_update_only | default(false) | bool
 
+    - name: Install receiver log archiving dependencies
+      apt:
+        name:
+          - rsyslog
+          - logrotate
+        state: present
+
+    - name: Remove the previous receiver journal namespace override
+      file:
+        path: /etc/systemd/system/spectral-line.service.d/90-log-namespace.conf
+        state: absent
+      register: spectral_line_removed_namespace
+
+    - name: Reload systemd after removing the namespace override
+      systemd:
+        daemon_reload: true
+      when: spectral_line_removed_namespace.changed and not ansible_check_mode
+
+    - name: Create the receiver log directory
+      file:
+        path: /var/log/spectral-line
+        state: directory
+        owner: syslog
+        group: adm
+        mode: "0750"
+
+    - name: Install the receiver log archive and rotation policies
+      copy:
+        src: "{{ playbook_dir }}/../systemd/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {src: 10-spectral-line-rsyslog.conf, dest: /etc/rsyslog.d/10-spectral-line.conf}
+        - {src: spectral-line.logrotate, dest: /etc/logrotate.d/spectral-line}
+      register: spectral_line_log_archive
+
+    - name: Validate rsyslog configuration
+      command: rsyslogd -N1
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Apply the receiver log archive configuration
+      systemd:
+        name: rsyslog.service
+        enabled: true
+        state: "{{ 'restarted' if spectral_line_log_archive.changed else 'started' }}"
+      when: not ansible_check_mode
+
     - name: Update source files without changing the deployed configuration
       unarchive:
         src: "{{ hostvars['localhost'].spectral_line_local_archive }}"

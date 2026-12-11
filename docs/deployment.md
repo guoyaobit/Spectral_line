@@ -375,8 +375,8 @@ sudo systemctl status spectral-line.service
 sudo journalctl -u spectral-line.service -f
 ```
 
-`systemctl status` shows the service state and recent log lines. Use
-`journalctl -u spectral-line.service` for the complete journal, `-f` to follow
+`systemctl status` shows the service state. Use
+`journalctl -u spectral-line.service` for the receiver journal, `-f` to follow
 new messages, or `--since today` to limit the time range. Systemd captures
 receiver console output in the journal. Systemd does not automatically restart `7mm`; the
 receiver process is expected to remain active until an explicit
@@ -402,27 +402,12 @@ Before an observation, verify:
 
 When launched manually, the receiver writes its logs to the terminal.
 
-For persistent log archives on processing and Recorder hosts, use
-`systemd/90-spectral-line-journal.conf` as a journald drop-in. It stores the
-journal under `/var/log/journal`, sets a 64 GiB usage limit and a 10 GiB free-space
-target, and expires entries older than 365 days. Space limits can shorten
-retention. Journal files rotate at 128 MiB or after one day, with a
-file-count limit of 1024. Journald removes only archived files to enforce
-the count limit. This policy applies to the entire host journal, including kernel
-messages. Review it alongside any existing host policy before installation.
-
-```sh
-sudo install -D -m 0644 systemd/90-spectral-line-journal.conf /etc/systemd/journald.conf.d/90-spectral-line-journal.conf
-sudo systemctl restart systemd-journald
-sudo journalctl --flush
-journalctl --disk-usage
-```
-
-Use `journalctl -u spectral-line --since yesterday` or
-`journalctl -u spectral-line-recorder --since yesterday` to query the archive
-on the corresponding host. If rsyslog also writes `/var/log/syslog` or
-`/var/log/kern.log`, those files have their own retention policy and are
-outside the journal's space limit.
+Full and code-update Ansible deployments archive new receiver logs to
+`/var/log/spectral-line/receiver.log` on compute nodes. The same messages
+remain available through `journalctl -u spectral-line.service`. The text
+archive is checked by logrotate, rotated daily or at the next check after
+exceeding 128 MiB, and compressed. It keeps up to 365 rotated files and
+removes rotated files older than 365 days.
 
 The optional subband monitor publishes a recent VDIF frame to
 `/dev/shm/server_<ServerID>_stream_<stream>.bin`. A file is created only after

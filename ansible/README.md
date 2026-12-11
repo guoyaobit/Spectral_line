@@ -78,6 +78,11 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml \
 
 ## Deploy and compile
 
+Both full and code-update deployments archive receiver logs to
+`/var/log/spectral-line/receiver.log` on compute nodes. Use
+`journalctl -u spectral-line.service` to view the journal. See
+[log retention and rotation](../docs/deployment.md#start-and-validate).
+
 The default deployment also installs the display scripts and their
 dependencies on storage hosts listed in the inventory. Use `--tags storage`
 only to update the storage tools without deploying the GPU nodes:
