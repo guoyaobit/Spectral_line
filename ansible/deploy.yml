@@ -52,6 +52,16 @@
       PATH: "/usr/local/cuda/bin:{{ ansible_env.PATH }}"
 
   tasks:
+    - name: Require a supported Debian or Ubuntu target
+      assert:
+        that:
+          - ansible_system == "Linux"
+          - ansible_os_family == "Debian"
+          - ansible_distribution in ["Debian", "Ubuntu"]
+        fail_msg: >-
+          This playbook supports Debian and Ubuntu targets only; detected
+          {{ ansible_distribution }} {{ ansible_distribution_version }}.
+
     - name: Check the existing installation for a code update
       stat:
         path: "{{ spectral_line_install_dir }}"
@@ -74,6 +84,8 @@
           - rsyslog
           - logrotate
         state: present
+        update_cache: true
+        cache_valid_time: 3600
 
     - name: Remove the previous receiver journal namespace override
       file:
@@ -232,16 +244,6 @@
     - name: Finish this host after the compiled code update
       meta: end_host
       when: spectral_line_update_only | default(false) | bool
-
-    - name: Require a supported Debian or Ubuntu target
-      assert:
-        that:
-          - ansible_system == "Linux"
-          - ansible_os_family == "Debian"
-          - ansible_distribution in ["Debian", "Ubuntu"]
-        fail_msg: >-
-          This playbook supports Debian and Ubuntu targets only; detected
-          {{ ansible_distribution }} {{ ansible_distribution_version }}.
 
     - name: Configure kernel and network tuning
       include_tasks: tasks/configure-sysctl.yml
