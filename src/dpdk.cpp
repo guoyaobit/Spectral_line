@@ -339,6 +339,11 @@ static int recv2mem(void *args) {
        */
       const VDIF::Metadata metadata =
           VDIF::readMetadata(vdif_ptr, cal_mode);
+      if (unlikely(total_pkts == 1)) {
+        cfg.logger_->info(
+            "Stream {} first packet matching length and UDP port: seconds {}, frame {}",
+            stream_id, metadata.seconds_from_epoch, metadata.frame_number);
+      }
 
       /*
        * =====================================================
@@ -420,7 +425,7 @@ static int recv2mem(void *args) {
         }
         expected_pkt_id = recv_packet_id;
         cfg.logger_->info(
-            "Stream {} first valid packet: seconds {}, frame {}",
+            "Stream {} first batch-aligned packet: seconds {}, frame {}",
             stream_id, metadata.seconds_from_epoch, metadata.frame_number);
 
         expected_pkt_id++;
