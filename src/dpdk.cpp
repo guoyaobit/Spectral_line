@@ -420,9 +420,8 @@ static int recv2mem(void *args) {
         }
         expected_pkt_id = recv_packet_id;
         cfg.logger_->info(
-            "Stream {} first valid packet: packet_id {}, seconds {}, frame {}",
-            stream_id, expected_pkt_id, metadata.seconds_from_epoch,
-            metadata.frame_number);
+            "Stream {} first valid packet: seconds {}, frame {}",
+            stream_id, metadata.seconds_from_epoch, metadata.frame_number);
 
         expected_pkt_id++;
         prebatchid = batchid;
@@ -434,9 +433,12 @@ static int recv2mem(void *args) {
           ++loss_events;
           cfg.logger_->warn(
               "Stream {} packet loss: gap {}, total events {}, total lost {}, "
-              "received {}, recv_packet_id {}, expected_pkt_id {}",
+              "total received {}, recv (seconds {}, frame {}), "
+              "expected (seconds {}, frame {})",
               stream_id, gap, loss_events, total_lost_packets, total_pkts,
-              recv_packet_id, expected_pkt_id);
+              metadata.seconds_from_epoch, metadata.frame_number,
+              expected_pkt_id / VDIF::FRAMES_PER_SECOND,
+              expected_pkt_id % VDIF::FRAMES_PER_SECOND);
           expected_pkt_id = recv_packet_id + 1;
         } else if (likely(recv_packet_id == expected_pkt_id)) {
           expected_pkt_id++;
@@ -444,9 +446,10 @@ static int recv2mem(void *args) {
           ++late_or_duplicate_packets;
           cfg.logger_->warn(
               "Stream {} discarded {} late/duplicate packet(s): "
-              "recv_packet_id {}, expected_pkt_id {}",
-              stream_id, late_or_duplicate_packets, recv_packet_id,
-              expected_pkt_id);
+              "recv (seconds {}, frame {}), expected (seconds {}, frame {})",
+              stream_id, late_or_duplicate_packets, metadata.seconds_from_epoch,
+              metadata.frame_number, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
+              expected_pkt_id % VDIF::FRAMES_PER_SECOND);
           free_bufs[nb_free++] = mbuf;
           continue;
         }
