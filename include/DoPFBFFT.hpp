@@ -181,6 +181,7 @@ struct HostRingSlot {
   cudaEvent_t event = nullptr;
   std::atomic<bool> used{false};
   uint64_t first_timestamp_ns = 0;
+  uint64_t first_packet_id = 0;
   uint64_t last_timestamp_ns = 0;
   NoiseState noise_state = NoiseState::OFF;
   uint32_t cycle_id = 0;
@@ -374,10 +375,11 @@ public:
                     channels * sizeof(float4))) {
               cfg.logger_->error(
                   "Dropped local SDFITS row: subband={}, window={}, "
-                  "integration={} (queue full or invalid payload)",
+                  "first input (seconds {}, frame {}) (queue full or invalid payload)",
                   m_config->windows[i]->header.subband_id,
                   m_config->windows[i]->header.window_id,
-                  m_config->windows[i]->header.integration_id);
+                  slot.first_packet_id / VDIF::FRAMES_PER_SECOND,
+                  slot.first_packet_id % VDIF::FRAMES_PER_SECOND);
             }
             if (!m_config->windows[i]->sender.send_spectrum(
                     m_config->windows[i]->header, &slot.data[start_idx],
@@ -509,6 +511,7 @@ public:
                              m_subband_id, queued, m_input_queue_high_checks);
       }
     }
+    m_input_packet_id = readblockA->batch_id * readblockA->count;
     const bool input_valid =
         !alignment_gap &&
         readblockA->valid && readblockB->valid;
@@ -518,13 +521,13 @@ public:
       ++m_invalid_input_blocks;
       if ((m_invalid_input_blocks & (m_invalid_input_blocks - 1)) == 0) {
         cfg.logger_->warn(
-            "Subband {} invalid FFT input block {}: batch A {} ({}/{}), "
-            "batch B {} ({}/{}), alignment gap {}",
-            m_subband_id, m_invalid_input_blocks,
-            readblockA->batch_id, readblockA->received_count,
-            readblockA->count, readblockB->batch_id,
+            "Subband {} invalid FFT input: seconds {}, frame {}, "
+            "A {}/{}, B {}/{}, alignment gap {}, total invalid blocks {}",
+            m_subband_id, m_input_packet_id / VDIF::FRAMES_PER_SECOND,
+            m_input_packet_id % VDIF::FRAMES_PER_SECOND,
+            readblockA->received_count, readblockA->count,
             readblockB->received_count, readblockB->count,
-            alignment_gap);
+            alignment_gap, m_invalid_input_blocks);
       }
     }
     m_timestamp_ns = vdif_to_timestamp_ns(
@@ -611,8 +614,11 @@ public:
     ++m_result_ring_drops;
     if ((m_result_ring_drops & (m_result_ring_drops - 1)) == 0)
       cfg.logger_->warn(
-          "Result ring full: subband {} GPU {} slot {} (noise={}), {} integrations dropped",
-          m_subband_id, m_config->gpu_id, m_hhead, noise_on ? "ON" : "OFF",
+          "Result ring full: subband {} GPU {} (noise={}), last input block "
+          "(seconds {}, frame {}), {} integrations dropped",
+          m_subband_id, m_config->gpu_id, noise_on ? "ON" : "OFF",
+          m_input_packet_id / VDIF::FRAMES_PER_SECOND,
+          m_input_packet_id % VDIF::FRAMES_PER_SECOND,
           m_result_ring_drops);
     if (cfg.observation_mode == ObservationMode::SPECTRAL) {
       CUDA_CHECK(cudaMemsetAsync(noise_on ? m_acc_stokes_ON : m_acc_stokes_OFF,
@@ -681,6 +687,7 @@ private:
         if(m_acc_on_id == 0)
         {
           m_acc_on_first_timestamp_ns = m_timestamp_ns;
+          m_acc_on_first_packet_id = m_input_packet_id;
         }
         m_acc_on_id++;
         if (cfg.observation_mode == ObservationMode::SPECTRAL) {
@@ -699,6 +706,7 @@ private:
           if (discard_if_result_ring_full(true)) return;
           m_hring[m_hhead].first_timestamp_ns =
               m_acc_on_first_timestamp_ns;
+          m_hring[m_hhead].first_packet_id = m_acc_on_first_packet_id;
           m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
           if(cfg.observation_mode == ObservationMode::SPECTRAL)
           CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_ON, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
@@ -730,6 +738,7 @@ private:
         if(m_acc_off_id == 0)
         {
           m_acc_off_first_timestamp_ns = m_timestamp_ns;
+          m_acc_off_first_packet_id = m_input_packet_id;
         }
         m_acc_off_id++;
         if (cfg.observation_mode == ObservationMode::SPECTRAL) {
@@ -748,6 +757,7 @@ private:
           if (discard_if_result_ring_full(false)) return;
           m_hring[m_hhead].first_timestamp_ns =
               m_acc_off_first_timestamp_ns;
+          m_hring[m_hhead].first_packet_id = m_acc_off_first_packet_id;
           m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
 
           if(cfg.observation_mode == ObservationMode::SPECTRAL)
@@ -776,6 +786,7 @@ private:
       if(m_acc_id == 0)
       {
         m_acc_off_first_timestamp_ns = m_timestamp_ns;
+        m_acc_off_first_packet_id = m_input_packet_id;
       }
       m_acc_id++;
       if (cfg.observation_mode == ObservationMode::SPECTRAL) {
@@ -789,6 +800,7 @@ private:
       if (m_acc_id >= m_acc_len) {
         if (discard_if_result_ring_full(false)) return;
         m_hring[m_hhead].first_timestamp_ns = m_acc_off_first_timestamp_ns;
+        m_hring[m_hhead].first_packet_id = m_acc_off_first_packet_id;
         m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
         if(cfg.observation_mode == ObservationMode::SPECTRAL)
         CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_OFF, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
@@ -864,6 +876,9 @@ private:
   int m_hhead = 0;
   SubbandConfig *m_config;
   uint64_t m_timestamp_ns = 0;
+  uint64_t m_input_packet_id = 0;
+  uint64_t m_acc_on_first_packet_id = 0;
+  uint64_t m_acc_off_first_packet_id = 0;
   NoiseState m_noise_state = NoiseState::OFF;
   uint64_t m_noise_cycle_start_ns = 0;
   NoiseState m_last_input_noise_state = NoiseState::OFF;
