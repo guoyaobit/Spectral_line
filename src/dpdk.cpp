@@ -10,7 +10,6 @@
 #include <fcntl.h>
 #include <iostream>
 #include <rte_common.h>
-#include <rte_cycles.h>
 #include <rte_eal.h>
 #include <rte_ether.h>
 #include <rte_ethdev.h>
@@ -239,43 +238,15 @@ static int recv2mem(void *args) {
   rte_mbuf *free_bufs[BURST_SIZE];
 
   uint64_t expected_pkt_id = 0;
-  uint64_t total_lostnmber = 0;
+  uint64_t total_lost_packets = 0;
   uint64_t total_pkts = 0;
   uint64_t loss_events = 0;
-  uint64_t pending_loss_events = 0;
-  uint64_t pending_lost_packets = 0;
-  uint64_t latest_loss_packets = 0;
-  uint64_t latest_loss_recv_id = 0;
-  uint64_t latest_loss_expected_id = 0;
-  uint64_t last_loss_report_cycles = 0;
-  const uint64_t loss_report_interval_cycles = rte_get_timer_hz() * 2ULL;
   uint64_t late_or_duplicate_packets = 0;
-  uint64_t misdirected_packets = 0;
   uint64_t queue_full_events = 0;
   const uint32_t batchsize = pool[0]->count;
   VDIF last_header_template;
   bool have_header_template = false;
   uint8_t last_noise_source_state = 0;
-
-  const auto report_pending_loss = [&]() {
-    if (pending_loss_events == 0)
-      return;
-    const uint64_t now = rte_get_timer_cycles();
-    if (last_loss_report_cycles != 0 &&
-        now - last_loss_report_cycles < loss_report_interval_cycles)
-      return;
-
-    cfg.logger_->warn(
-        "Stream {} packet loss (2 s report): events {}, lost {}, total "
-        "events {}, total lost {}, received {}, latest gap {}, "
-        "recv_packet_id {}, expected_pkt_id {}",
-        stream_id, pending_loss_events, pending_lost_packets, loss_events,
-        total_lostnmber, total_pkts, latest_loss_packets,
-        latest_loss_recv_id, latest_loss_expected_id);
-    pending_loss_events = 0;
-    pending_lost_packets = 0;
-    last_loss_report_cycles = now;
-  };
 
   const auto prepare_batch = [&](PacketBatch *batch, uint64_t batch_id) {
     batch->batch_id = batch_id;
@@ -326,11 +297,8 @@ static int recv2mem(void *args) {
      */
     const uint16_t nb_rx = rte_eth_rx_burst(port, queue_id, bufs, BURST_SIZE);
 
-    if (unlikely(nb_rx == 0)) {
-      if (pending_loss_events != 0)
-        report_pending_loss();
+    if (unlikely(nb_rx == 0))
       continue;
-    }
     unsigned int nb_free = 0;
 
     /*
@@ -357,16 +325,6 @@ static int recv2mem(void *args) {
       const auto *udp = reinterpret_cast<const rte_udp_hdr *>(
           data + UDP_HEADER_OFFSET);
       if (unlikely(udp->dst_port != expected_udp_dst_port)) {
-        ++misdirected_packets;
-        if (misdirected_packets == 1 ||
-            misdirected_packets % 65536ULL == 0) {
-          cfg.logger_->warn(
-              "Stream {} discarded {} packet(s) for UDP port {}; expected "
-              "port {}",
-              stream_id, misdirected_packets,
-              rte_be_to_cpu_16(udp->dst_port),
-              param->dest_port);
-        }
         free_bufs[nb_free++] = mbuf;
         continue;
       }
@@ -471,31 +429,24 @@ static int recv2mem(void *args) {
         prepare_batch(pool[pool_idx], batchid);
       } else {
         if (unlikely(recv_packet_id > expected_pkt_id)) {
-          const uint64_t lostnmber = recv_packet_id - expected_pkt_id;
-          total_lostnmber += lostnmber;
+          const uint64_t gap = recv_packet_id - expected_pkt_id;
+          total_lost_packets += gap;
           ++loss_events;
-          ++pending_loss_events;
-          pending_lost_packets += lostnmber;
-          latest_loss_packets = lostnmber;
-          latest_loss_recv_id = recv_packet_id;
-          latest_loss_expected_id = expected_pkt_id;
-          // The first loss is reported immediately. Further events are
-          // accumulated and emitted at most once every two seconds.
-          report_pending_loss();
-
+          cfg.logger_->warn(
+              "Stream {} packet loss: gap {}, total events {}, total lost {}, "
+              "received {}, recv_packet_id {}, expected_pkt_id {}",
+              stream_id, gap, loss_events, total_lost_packets, total_pkts,
+              recv_packet_id, expected_pkt_id);
           expected_pkt_id = recv_packet_id + 1;
         } else if (likely(recv_packet_id == expected_pkt_id)) {
           expected_pkt_id++;
         } else {
           ++late_or_duplicate_packets;
-          if (late_or_duplicate_packets == 1 ||
-              late_or_duplicate_packets % 65536ULL == 0) {
-            cfg.logger_->warn(
-                "Stream {} discarded {} late/duplicate packet(s): "
-                "recv_packet_id {}, expected_pkt_id {}",
-                stream_id, late_or_duplicate_packets, recv_packet_id,
-                expected_pkt_id);
-          }
+          cfg.logger_->warn(
+              "Stream {} discarded {} late/duplicate packet(s): "
+              "recv_packet_id {}, expected_pkt_id {}",
+              stream_id, late_or_duplicate_packets, recv_packet_id,
+              expected_pkt_id);
           free_bufs[nb_free++] = mbuf;
           continue;
         }
@@ -521,11 +472,9 @@ static int recv2mem(void *args) {
 
           if (unlikely(!queue.try_enqueue(batch))) {
             ++queue_full_events;
-            if ((queue_full_events & (queue_full_events - 1)) == 0) {
-              cfg.logger_->warn(
-                  "Pktdata queue {} full event {}; applying backpressure",
-                  stream_id, queue_full_events);
-            }
+            cfg.logger_->warn(
+                "Pktdata queue {} full event {}; applying backpressure",
+                stream_id, queue_full_events);
             queue.wait_enqueue(batch);
           }
 
@@ -605,7 +554,6 @@ static int recv2mem(void *args) {
     if (nb_free != 0) {
       rte_pktmbuf_free_bulk(free_bufs, nb_free);
     }
-    report_pending_loss();
   }
 
   return 0;

@@ -455,13 +455,9 @@ def run_monitor(render_once):
             for future in as_completed(futures):
                 filename, digest, identity = futures[future]
                 try:
-                    saved = future.result()
+                    future.result()
                     completed.append((filename, digest, identity))
                     rendered += 1
-                    print(
-                        "Updated %s (%d images)." % (filename.name, len(saved)),
-                        flush=True,
-                    )
                 except Exception as error:
                     cycle_succeeded = False
                     print("Failed %s: %s" % (filename, error), flush=True)
