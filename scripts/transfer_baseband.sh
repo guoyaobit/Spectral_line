@@ -19,7 +19,7 @@ if [[ $# -eq 0 ]]; then
   if [[ ${#source_roots[@]} -eq 0 ]]; then
     source_roots=(/data)
   fi
-  read -r -p "Remove verified source files after collection? [Y/n]: " cleanup
+  read -r -p "Remove verified files and empty source directories? [Y/n]: " cleanup
   case "$cleanup" in
     ""|y|Y) ;;
     n|N) remove_source=false ;;
@@ -108,19 +108,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Only transfer and remove files included in the initial inventory.
-filters=(--include='*/' --include='*.vdif' --exclude='*' --prune-empty-dirs)
-available_sources=0
+filters=(--include='*/' --include='*.vdif' --exclude='*')
+declare -a directory_hosts=()
 for entry in "$@"; do
   label=${entry%%=*}
   source=${entry#*=}
   source="${source%/}/"
   destination="$scan_dir/$label"
-  mkdir -p -- "$destination"
-  if inventory=$(LC_ALL=C rsync -rnsI --rsync-path='env LC_ALL=C rsync' \
-      "${filters[@]}" --out-format='%i %n' -- "$source" "$destination/" \
-      2>"$work_dir/inventory.err"); then
-    available_sources=$((available_sources + 1))
-  else
+  inventory=$(LC_ALL=C rsync -rnsI --rsync-path='env LC_ALL=C rsync' \
+      "${filters[@]}" --out-format='%i %l %n' -- "$source" "$work_dir/inventory/" \
+      2>"$work_dir/inventory.err") || {
     rc=$?
     # Code 23 also covers permission and I/O failures. Only skip ENOENT
     # for the requested source directory, never a missing nested file.
@@ -134,16 +131,34 @@ for entry in "$@"; do
     cat "$work_dir/inventory.err" >&2
     echo "Could not inventory source: $source" >&2
     exit 1
-  fi
+  }
   cat "$work_dir/inventory.err" >&2
+  source_dir=${source#*:}
+  directory_list="$work_dir/dirs-${#directory_hosts[@]}"
+  directory_hosts+=("${source%%:*}")
+  printf '%s\0' "${source_dir%/}" > "$directory_list"
   count=0
   base=${#manifests[@]}
   while IFS= read -r item; do
-    [[ "$item" == '>f'* ]] || continue
-    relative_path=${item#* }
+    [[ "$item" == '>f'* || "$item" == 'cd'* ]] || continue
+    fields=${item#* }
+    size=${fields%% *}
+    relative_path=${fields#* }
+    [[ "$relative_path" != ./ ]] || continue
     # Reject escaped names instead of interpreting rsync display escapes as paths.
-    if [[ "$relative_path" != *.vdif || "$relative_path" == *\\* ]]; then
+    if [[ "$relative_path" == *\\* || "$relative_path" == /* ||
+          "/$relative_path/" == */../* ]]; then
       echo "Unsupported VDIF path: $relative_path" >&2
+      exit 1
+    fi
+    if [[ "$item" == 'cd'* ]]; then
+      mkdir -p -- "$destination/$relative_path"
+      printf '%s\0' "$source_dir${relative_path%/}" >> "$directory_list"
+      continue
+    fi
+    [[ "$relative_path" == *.vdif ]] || exit 1
+    if [[ "$size" == 0 && -s "$destination/$relative_path" ]]; then
+      echo "Refusing to replace nonempty file with empty source: $destination/$relative_path" >&2
       exit 1
     fi
     key="$label/$relative_path"
@@ -161,17 +176,12 @@ for entry in "$@"; do
     printf '%s\0' "$relative_path" >> "${manifests[lane]}"
     count=$((count + 1))
   done <<< "$inventory"
-  if (( count == 0 )); then
-    if "$remove_source" && [[ -n $(find "$destination" -type f -name '*.vdif' ! -path '*/.rsync-partial/*' -print -quit) ]]; then
-      echo "$label: empty source, existing destination files; skipping $source"
-      continue
-    fi
-    echo "No VDIF files found: $source" >&2
-    exit 1
+  if (( count > 0 )); then
+    mkdir -p -- "$destination"
   fi
   echo "$label: $count VDIF files from $source"
 done
-if (( available_sources == 0 )); then
+if (( ${#directory_hosts[@]} == 0 )); then
   echo "No source directories found for observation $observation_id" >&2
   exit 1
 fi
@@ -211,5 +221,14 @@ transfer_files() {
 if ! transfer_files; then
   echo "Transfer incomplete; check remaining files and retry" >&2
   exit 1
+fi
+if "$remove_source"; then
+  # Send only inventoried paths, children first. rmdir leaves other files intact.
+  read -r -a remote_shell <<< "${RSYNC_RSH:-ssh}"
+  for i in "${!directory_hosts[@]}"; do
+    LC_ALL=C sort -zru "$work_dir/dirs-$i" |
+      "${remote_shell[@]}" "${directory_hosts[i]}" \
+        'xargs -0 -r rmdir --ignore-fail-on-non-empty --'
+  done
 fi
 echo "Collection complete: $scan_dir"
