@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Print recorded VDIF frame headers as JSON lines."""
+"""Print current recorder VDIF frame headers as JSON lines.
+
+Frame stepping includes the 32-byte header in the length from Word 2.
+Historical payload-only lengths would place the next read 32 bytes early.
+"""
 
 import argparse
 import re

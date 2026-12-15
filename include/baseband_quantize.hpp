@@ -10,6 +10,10 @@
 
 namespace baseband_quantize {
 
+// Input: 8-bit offset-binary Q,I pairs from the FPGA (0x80 is zero).
+// Output: signed two's-complement I,Q for one polarization, packed in place.
+// XOR 0x80 converts the encoding once, before retaining the upper 8/4/2 bits.
+// For 4/2 bits, only the first bytes/2 or bytes/4 bytes remain valid.
 inline void quantize8_scalar(uint8_t *buf, size_t bytes)
 {
     size_t i = 0;

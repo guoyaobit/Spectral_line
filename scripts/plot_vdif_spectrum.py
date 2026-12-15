@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Read complex baseband VDIF files and plot an averaged power spectrum."""
+"""Plot the averaged spectrum of one polarization from the current recorder.
+
+The recorder already converted FPGA Q,I to signed I,Q. For historical files
+with a payload-only frame length, use plot_old_vdif_spectrum.py instead.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ import numpy as np
 VDIF_HEADER_BYTES = 32
 DEFAULT_SAMPLE_RATE_HZ = 256e6
 DEFAULT_NFFT = 65536
-DEFAULT_MAX_FRAMES = 2048
+DEFAULT_MAX_FRAMES = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,6 +90,7 @@ def parse_vdif_header(data: bytes) -> VdifHeader:
 
 
 def _signed_fields(values: np.ndarray, bits: int) -> np.ndarray:
+    # Sign-extend packed two's-complement fields, already converted at recording.
     sign = 1 << (bits - 1)
     return ((values.astype(np.int16) ^ sign) - sign).astype(np.float32)
 
@@ -96,6 +101,7 @@ def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
     if bits_per_sample == 8:
         if packed.size % 2:
             raise ValueError("8-bit complex payload has an odd byte count")
+        # Byte 0 is real, byte 1 imaginary. Do not swap or XOR 0x80 again.
         components = packed.view(np.int8).astype(np.float32).reshape(-1, 2)
         return (components[:, 0] + 1j * components[:, 1]).astype(np.complex64)
 
@@ -613,10 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-frames",
         type=int,
         default=DEFAULT_MAX_FRAMES,
-        help=(
-            f"maximum frames to read (default: {DEFAULT_MAX_FRAMES}; "
-            "use 0 for the complete input)"
-        ),
+        help="maximum frames to read (default: all frames; 0 also means all)",
     )
     parser.add_argument("--frames-per-second", type=int, default=62500)
     parser.add_argument(

@@ -32,6 +32,20 @@ def make_header(payload_bytes, frame_number=0):
 
 
 class OldVdifSpectrumTest(unittest.TestCase):
+    def test_default_integration_reads_past_2048_frames(self):
+        args = MODULE.build_parser().parse_args(["input.vdif"])
+        self.assertEqual(args.nfft, 65536)
+        self.assertIsNone(args.max_frames)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "input.vdif"
+            with path.open("wb") as stream:
+                for frame in range(3073):
+                    stream.write(make_header(128, frame))
+                    stream.write(bytes(128))
+            result = MODULE.calculate_old_spectrum([path])
+        self.assertEqual(result.stats.frames_used, 3073)
+        self.assertEqual(result.averages, 3)
+
     def test_offset_binary_qi_order(self):
         samples = MODULE.decode_old_qi_payload(
             bytes((128, 128, 127, 129, 255, 0))

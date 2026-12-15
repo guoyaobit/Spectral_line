@@ -121,9 +121,30 @@ leaves the previous manifest unchanged and is retried on the next scan.
 
 ## Plot a baseband VDIF spectrum
 
-The baseband recorder writes one complex VDIF stream per polarization using
-8-, 4-, or 2-bit two's-complement I/Q components. Plot an averaged spectrum
-from one file (or consecutive rotated parts) with:
+Each file contains one subband and one polarization. Each frame holds 4096
+complex samples (`I + jQ`, where I is real and Q is imaginary). At 62500
+frames/s this gives 256 million complex samples/s per polarization.
+
+| Source | Component order | Encoding | Zero (8 bit) |
+| --- | --- | --- | --- |
+| FPGA input | Q, I | Offset binary | `0x80` |
+| Old recorder (default interpretation) | Q, I | Offset binary | `0x80` |
+| Current recorder | I, Q | Two's complement | `0x00` |
+
+The current recorder swaps Q and I and flips each component's sign bit
+(`^ 0x80`) before packing. Do not repeat either operation when reading
+current files or interleaving their 8-bit samples for signed I,Q output.
+The following layouts apply to current files. Packed fields are listed
+from least to most significant within each byte.
+
+| Bits per component | Sample layout | Payload (bytes) | Frame including 32-byte header (bytes) |
+| --- | --- | ---: | ---: |
+| 8 | I0 byte, Q0 byte | 8192 | 8224 |
+| 4 | I0, Q0 | 4096 | 4128 |
+| 2 | I0, Q0, I1, Q1 | 2048 | 2080 |
+
+Plot an averaged spectrum from one current file or consecutive parts of
+the same stream with:
 
 ```sh
 python scripts/plot_vdif_spectrum.py \
@@ -134,9 +155,11 @@ python scripts/plot_vdif_spectrum.py \
 
 The tool reads the sample width and frame length from each VDIF header, checks
 frame continuity, skips frames marked invalid, and reports missing, duplicate,
-or reordered frames. It defaults to the receiver's 256 Msps rate, a 65536-point
-Hann-window FFT, and the first 2048 frames. Use `--max-frames 0` to process all
-input data and `--sideband lower` when RF frequency decreases with baseband
+or reordered frames. Both readers default to 256 Msps and average power over
+all complete 65536-point Hann-window FFT blocks in the entire input. Any
+trailing samples shorter than one FFT block are discarded. Use
+`--max-frames 2048` for a short preview or `--max-frames 0` for the full input.
+Use `--sideband lower` when RF frequency decreases with baseband
 frequency. Pass rotated parts in chronological order to combine them.
 
 For old files whose payload remains in FPGA byte order—8-bit imaginary (Q)
@@ -153,13 +176,12 @@ mouse wheel, drag to pan, and hover to inspect frequency and power. No network
 connection or JavaScript package download is required. Use an explicit `.svg`,
 `.pdf`, or `.png` suffix when a static plot is needed.
 
-The old-format reader treats components as offset binary by default (`0x80` is
-zero). If an old file already contains signed two's-complement bytes, add
-`--encoding twos-complement`. The old recorder stored the 8192-byte payload
-length, rather than the 8224-byte header-plus-payload length required by VDIF,
-in the frame-length field. This reader applies that historical convention and
-advances 32 + 8192 bytes per frame while still validating the remaining header
-format.
+For old Q,I files already encoded as signed bytes, add
+`--encoding twos-complement`. This option leaves the Q,I order unchanged.
+Both 8-bit formats occupy 8224 bytes per frame. To distinguish them, check
+the low 24 bits of VDIF Word 2 (units of 8 bytes). The old recorder wrote
+1024 (8192 payload bytes), while the current recorder writes 1028 (8224
+bytes including the header). Using the wrong reader loses frame alignment.
 
 ## ON/OFF spectral calibration
 

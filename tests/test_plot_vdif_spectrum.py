@@ -27,6 +27,20 @@ def make_header(bits, payload_bytes, frame_number=0, thread_id=7):
 
 
 class VdifSpectrumTest(unittest.TestCase):
+    def test_default_integration_reads_past_2048_frames(self):
+        args = MODULE.build_parser().parse_args(["input.vdif"])
+        self.assertEqual(args.nfft, 65536)
+        self.assertIsNone(args.max_frames)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "input.vdif"
+            with path.open("wb") as stream:
+                for frame in range(3073):
+                    stream.write(make_header(8, 128, frame))
+                    stream.write(bytes(128))
+            result = MODULE.calculate_spectrum([path])
+        self.assertEqual(result.stats.frames_used, 3073)
+        self.assertEqual(result.averages, 3)
+
     def test_decode_known_packed_values(self):
         eight = MODULE.decode_complex_payload(bytes((0xFF, 0x80, 0x7F, 0x00)), 8)
         np.testing.assert_array_equal(eight, [-1 - 128j, 127 + 0j])

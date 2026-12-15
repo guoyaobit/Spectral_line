@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Plot spectra from the receiver's old VDIF Q,I byte layout.
 
-Each frame has a standard 32-byte non-legacy VDIF header.  The payload is
-stored as repeating 8-bit Q (imaginary), I (real) component pairs.
+Each frame has a 32-byte non-legacy header. Word 2 counts only the payload
+(8192 bytes), so the physical frame is 8224 bytes. Each file holds one
+polarization in FPGA order: 8-bit Q (imaginary), then I (real).
+--encoding changes only the numeric interpretation, never the component order.
 """
 
 from __future__ import annotations
@@ -38,7 +40,8 @@ def decode_old_qi_payload(
 
     pairs = packed.reshape(-1, 2)
     if encoding == "offset-binary":
-        # FPGA zero level is 0x80.  Subtraction must happen after widening.
+        # Widen before subtracting 128. This gives the same signed values as
+        # XOR 0x80 followed by an int8 view. Apply only one conversion.
         q_values = pairs[:, 0].astype(np.float32) - 128.0
         i_values = pairs[:, 1].astype(np.float32) - 128.0
     elif encoding == "twos-complement":
@@ -164,10 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-frames",
         type=int,
         default=DEFAULT_MAX_FRAMES,
-        help=(
-            f"maximum frames to read (default: {DEFAULT_MAX_FRAMES}; "
-            "use 0 for all frames)"
-        ),
+        help="maximum frames to read (default: all frames; 0 also means all)",
     )
     parser.add_argument("--frames-per-second", type=int, default=62500)
     parser.add_argument(

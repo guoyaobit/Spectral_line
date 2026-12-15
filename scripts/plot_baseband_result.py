@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Plot the first recorded frame of each VDIF file in an observation."""
+"""Plot the first recorded frame of each current VDIF file in an observation.
+
+The recorder already converted FPGA offset-binary Q,I to two's-complement
+I,Q. Historical Q,I recordings require plot_old_vdif_spectrum.py.
+"""
 
 import argparse
 import re

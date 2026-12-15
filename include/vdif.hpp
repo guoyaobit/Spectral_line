@@ -247,6 +247,8 @@ public:
             (payload_bytes * bits_per_sample) % 8 != 0)
             throw std::invalid_argument("invalid baseband sample format");
 
+        // payload_bytes counts FPGA input bytes. VDIF Word 2 counts the
+        // header plus packed output in 8-byte units (converted by setFrameLength).
         const size_t packed_payload_bytes =
             payload_bytes * bits_per_sample / 8;
         const size_t frame_bytes = HEADER_SIZE + packed_payload_bytes;
