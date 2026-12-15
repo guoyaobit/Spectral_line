@@ -3,7 +3,7 @@ set -euo pipefail
 
 remove_source=true
 default_observation_id=
-source_roots=(/data)
+source_roots=(/data /data1)
 if [[ $# -eq 0 ]]; then
   if [[ ! -t 0 ]]; then
     echo "Interactive mode requires a terminal; use arguments for unattended runs" >&2
@@ -14,10 +14,9 @@ if [[ $# -eq 0 ]]; then
     echo "Invalid observation ID" >&2
     exit 2
   fi
-  read -r -p "Source root directories [/data] (space-separated): " roots
-  read -r -a source_roots <<< "${roots:-/data}"
-  if [[ ${#source_roots[@]} -eq 0 ]]; then
-    source_roots=(/data)
+  read -r -p "Source root directories [/data /data1] (space-separated): " roots
+  if [[ "$roots" =~ [^[:space:]] ]]; then
+    read -r -a source_roots <<< "$roots"
   fi
   read -r -p "Remove verified files and empty source directories? [Y/n]: " cleanup
   case "$cleanup" in
@@ -138,7 +137,7 @@ for entry in "$@"; do
   directory_hosts+=("${source%%:*}")
   printf '%s\0' "${source_dir%/}" > "$directory_list"
   count=0
-  base=${#manifests[@]}
+  manifest="$work_dir/files-${#manifests[@]}"
   while IFS= read -r item; do
     [[ "$item" == '>f'* || "$item" == 'cd'* ]] || continue
     fields=${item#* }
@@ -167,17 +166,14 @@ for entry in "$@"; do
       exit 1
     fi
     seen_paths[$key]=1
-    lane=$((base + count % 2))
-    if (( count < 2 )); then
-      manifests+=("$work_dir/$lane")
-      sources+=("$source")
-      destinations+=("$destination")
-    fi
-    printf '%s\0' "$relative_path" >> "${manifests[lane]}"
+    printf '%s\0' "$relative_path" >> "$manifest"
     count=$((count + 1))
   done <<< "$inventory"
   if (( count > 0 )); then
     mkdir -p -- "$destination"
+    manifests+=("$manifest")
+    sources+=("$source")
+    destinations+=("$destination")
   fi
   echo "$label: $count VDIF files from $source"
 done
@@ -201,14 +197,15 @@ transfer_files() {
   local i label
   local -a options=()
   if "$remove_source"; then
-    # Compare existing files by content before allowing rsync to unlink them.
-    options=(--checksum --remove-source-files)
+    options=(--remove-source-files)
   fi
   for i in "${!manifests[@]}"; do
     label=${destinations[i]##*/}
     echo "Transfer $label: ${sources[i]} -> ${destinations[i]}"
-    rsync -ts --from0 --files-from="${manifests[i]}" \
-      --partial-dir=.rsync-partial --out-format="Transfer $label: %n %b bytes" \
+    # Always send the complete file, even when size and mtime match.
+    rsync -ts --whole-file --ignore-times --from0 --files-from="${manifests[i]}" \
+      --partial-dir=.rsync-partial --info=progress2 --outbuf=L \
+      --out-format="Starting ${sources[i]}%n (%l bytes)" \
       "${options[@]}" -- "${sources[i]}" "${destinations[i]}/" &
     workers+=("$!")
     if (( ${#workers[@]} == 12 )); then
