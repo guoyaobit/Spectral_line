@@ -373,7 +373,7 @@ public:
       (void)integration_blocks(); // Validate before creating windows/senders.
       if (config["cal_mode"])
         cal_mode = config["cal_mode"].as<bool>();
-      if (config["noise_source"]) {
+      if (cal_mode && config["noise_source"]) {
         const auto &ns = config["noise_source"];
 
         if (ns["period_ms"])
@@ -387,7 +387,8 @@ public:
               ns["transition_blank_ms"].as<double>();
       }
 
-      noise_source.validate();
+      if (cal_mode)
+        noise_source.validate();
 
       if (!config["subbands"] || !config["subbands"].IsSequence()) {
         throw std::runtime_error("Configuration is missing subbands");

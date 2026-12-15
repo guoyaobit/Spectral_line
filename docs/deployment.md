@@ -264,6 +264,7 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   `integration_t` accepts fractional seconds and must be finite and positive.
   The duration is rounded down to complete FFT intervals, with at least one
   interval; requests exceeding the supported integer FFT count are rejected.
+- With `cal_mode: false`, the receiver ignores the entire `noise_source` section.
 - `noise_source.period_ms`, `duty_cycle` and `transition_blank_ms`: accept
   fractional values. Time values must be finite and fit integer nanoseconds;
   the cycle must be nonzero and both ON/OFF durations at least 1 ns. Duty cycle
