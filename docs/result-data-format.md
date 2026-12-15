@@ -75,7 +75,7 @@ raw 复用等待转换完成，FFT 输出复用等待对应积分完成；同一
 | 34 | 8 | `double` | `subband_end_freq` | 子带截止频率，Hz |
 | 42 | 8 | `double` | `start_freq_hz` | payload 第 0 个频率通道的中心频率，Hz |
 | 50 | 8 | `double` | `channel_bw_hz` | 相邻频率通道间隔，Hz |
-| 58 | 4 | `uint32_t` | `n_channels` | 配置的窗口通道数；连续谱 payload 不按此数量展开 |
+| 58 | 4 | `uint32_t` | `n_channels` | 谱线为窗口通道数，连续谱为全子带 FFT 点数 |
 | 62 | 1 | `uint8_t` | `stokes` | 谱线结果中每通道的浮点数个数，当前为 `4` |
 | 63 | 2 | `uint16_t` | `pkt_id` | 兼容字段；完整 ZeroMQ message 固定为 `0` |
 | 65 | 2 | `uint16_t` | `total_pkt` | 兼容字段；无应用层分片，固定为 `1` |
@@ -155,9 +155,10 @@ f_high_exclusive = start_freq_hz + n_channels * channel_bw_hz
 `window_id` 固定为 `0`。其值为该子带、波束在一个积分周期内所有 FFT 频率通道的
 `|X|² + |Y|²` 累加和，同样未除以 FFT 次数或通道数。
 
-连续谱消息仍沿用同一个 `spectrum_header`。其中 `n_channels` 保留配置的窗口通道数
-作为元数据，并不表示连续谱 payload 中有这么多个 `float`；接收端必须根据观测模式
-将连续谱 payload 严格解释为单个 `float`。
+连续谱消息沿用同一个 `spectrum_header`。每个启用子带覆盖完整的 256 MHz，
+`window_id` 为 0，`start_freq_hz` 为子带起始频率，`n_channels` 为 65536，
+`channel_bw_hz` 为 3906.25。旧版本可能在头中保留谱线窗口参数。
+接收端应根据观测模式将连续谱 payload 解释为单个 `float`。
 
 Recorder 应先按消息头的 `subband_id`、`beam_id`、`timestamp_ns` 等身份字段归集来自
 各服务器的独立结果，再执行连续谱组合；不能根据连接端口或消息到达顺序推断子带。

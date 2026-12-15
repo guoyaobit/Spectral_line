@@ -48,15 +48,6 @@ int main() {
         cfg.local_sdfits_enabled, cfg.local_sdfits_folder,
         cfg.local_sdfits_queue_bytes);
     remove_stale_monitor_files(cfg);
-    if (cfg.observation_mode == ObservationMode::BASEBAND) {
-      if (cfg.Baseband_bits == 8) {
-        cfg.total_nfft = 8192 * 256; // 8192 * 256
-      } else if (cfg.Baseband_bits == 4) {
-        cfg.total_nfft = 8192 * 256; // 8192 * 512
-      } else {
-        cfg.total_nfft = 8192 * 512; // 8192 * 512
-      }
-    }
     init();
     std::unique_lock<std::mutex> lock(cfg.init_mutex);
     cfg.init_cv.wait(lock,

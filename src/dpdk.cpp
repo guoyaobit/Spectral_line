@@ -288,7 +288,7 @@ static int recv2mem(void *args) {
   constexpr size_t MONITOR_SIZE = 32 + 8192;
   int monitor_fd = -1;
   uint8_t *monitor_ptr = nullptr;
-  bool monitor_file_initialized = false;
+  uint32_t latest_monitor_second = 0;
   while (1) {
     /*
      * =========================================================
@@ -345,23 +345,18 @@ static int recv2mem(void *args) {
             stream_id, metadata.seconds_from_epoch, metadata.frame_number);
       }
 
-      /*
-       * =====================================================
-       * Noise source state
-       * =====================================================
-       */
-      /*
-       * =====================================================
-       * subband monitor
-       * =====================================================
-       */
-      const bool scheduled_monitor_frame =
-          monitor_enabled &&
-          (metadata.seconds_from_epoch & 1U) == 0 &&
-          metadata.frame_number == 0;
+      // Track odd seconds too so a late even second cannot rewind the monitor.
+      // Publish immediately on startup, then on the first frame of each new
+      // even VDIF second, even if frame zero was lost.
+      bool monitor_due = false;
       if (unlikely(monitor_enabled &&
-                   (!monitor_file_initialized || scheduled_monitor_frame))) {
-        if (!monitor_file_initialized) {
+                   (!monitor_ptr ||
+                    metadata.seconds_from_epoch > latest_monitor_second))) {
+        latest_monitor_second = metadata.seconds_from_epoch;
+        monitor_due = !monitor_ptr || (latest_monitor_second & 1U) == 0;
+      }
+      if (unlikely(monitor_due)) {
+        if (!monitor_ptr) {
           monitor_fd =
               open(monitor_data_path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
           if (monitor_fd < 0) {
@@ -389,7 +384,6 @@ static int recv2mem(void *args) {
             return -1;
           }
           monitor_ptr = static_cast<uint8_t *>(monitor_map);
-          monitor_file_initialized = true;
         }
         rte_memcpy(monitor_ptr, vdif_ptr, MONITOR_SIZE);
       }

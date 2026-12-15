@@ -258,9 +258,15 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   the directory name within 64 characters while preserving the timestamp and ON/OFF state.
 - `Memory_pool_per_stream`: pinned/RAM pool in GiB. Total allocation scales with
   enabled streams; start conservatively.
-- `integration_t`, `win_bw`, and `win_channels`: determine FFT length and
-  integration. The computed FFT length must be a multiple of 4096 and at least
-  65536.
+- Baseband (0) ignores GPU assignment, result ports, storage IP, integration,
+  calibration, spectral windows and local SDFITS settings. Only enabled slots
+  0–3 require `Baseband_Folder0`, and only enabled slots 4–7 require `Baseband_Folder1`.
+- Spectral line (1) uses `win_bw` and `win_channels` to determine FFT length.
+  The result must be a multiple of 4096 and at least 65536. Only this mode
+  reads `subbands[].windows`, `local_sdfits` and local SDFITS metadata.
+- Continuum (2) sums the entire 256 MHz subband using a fixed 65536-point
+  FFT. Changing spectral windows has no effect on continuum integration.
+- Modes 1 and 2 use `gpu_id` and `port` for each enabled slot and ignore baseband settings.
   `integration_t` accepts fractional seconds and must be finite and positive.
   The duration is rounded down to complete FFT intervals, with at least one
   interval; requests exceeding the supported integer FFT count are rejected.
@@ -303,7 +309,7 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   destination port. The Writer's `result_ports` list only declares the unique
   TCP ports on which it listens, and its order has no meaning.
 - `Baseband_Folder0`/`Baseband_Folder1`: writable high-throughput filesystems
-  used only in baseband mode. Both paths receive the same configured or
+  used only in baseband mode. Active paths receive the same configured or
   automatically generated observation subdirectory. Files from both
   directories can be merged into the same node folder on the storage server.
   Filenames include the input frequency range, global subband, beam,
@@ -414,7 +420,12 @@ archive is checked by logrotate, rotated daily or at the next check after
 exceeding 128 MiB, and compressed. It keeps up to 365 rotated files and
 removes rotated files older than 365 days.
 
-The optional subband monitor publishes a recent VDIF frame to
+With `subband_monitor: true`, baseband, spectral-line and continuum modes
+publish the first matching input frame immediately. Each stream then publishes
+the first frame received in each new even VDIF second. Frame zero is not
+required. Duplicate frames and packets from earlier seconds do not trigger
+updates. If an entire even second is missing, the stream waits for the next
+even VDIF second. Each stream writes to
 `/dev/shm/server_<ServerID>_stream_<stream>.bin`. A file is created only after
 its stream receives a valid packet; a subband with no input does not produce a
 misleading empty monitor file. Files left by an earlier receiver process are
@@ -448,8 +459,12 @@ MONITOR_PLOT_WORKERS=4
 MONITOR_PLOT_INTERVAL_SECONDS=2
 ```
 
+The monitor scans every second and checks each stream for changed content
+every two seconds by default. Rendering time may increase the interval.
+Identical snapshots are skipped. To check updates, run
+`watch -n 1 stat -c %y /dev/shm/monitor_plots/manifest.json`.
 The monitor accepts updates from all 16 stream files in one scan and submits
-them to the process pool together. The built-in default is the smaller of 16
+them to the process pool together. The built-in default is the smaller of 4
 and the host's logical CPU count. Lower this value if monitor rendering affects
 the CPU cores reserved for DPDK packet reception.
 

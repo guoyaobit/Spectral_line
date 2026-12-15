@@ -215,7 +215,6 @@ public:
   bool initFromYaml(const std::string &filename) {
     try {
       YAML::Node config = YAML::LoadFile(filename);
-      sdfits_metadata = config["sdfits_metadata"];
       if (config["Debug"])
         Debug_mode = config["Debug"].as<bool>();
       logger_->set_level(Debug_mode ? spdlog::level::debug
@@ -250,16 +249,16 @@ public:
       }
       if (config["observation_mode"])
         observation_mode = parseObservationMode(config["observation_mode"]);
-      const YAML::Node local_sdfits = config["local_sdfits"];
-      if (local_sdfits) {
+      const bool spectral = observation_mode == ObservationMode::SPECTRAL;
+      const bool baseband = observation_mode == ObservationMode::BASEBAND;
+      if (spectral && config["local_sdfits"]) {
+        const YAML::Node local_sdfits = config["local_sdfits"];
         if (!local_sdfits.IsMap())
           throw std::runtime_error("local_sdfits must be a mapping");
         if (local_sdfits["enabled"])
           local_sdfits_enabled = local_sdfits["enabled"].as<bool>();
         if (local_sdfits_enabled) {
-          if (observation_mode != ObservationMode::SPECTRAL)
-            throw std::runtime_error(
-                "local_sdfits is supported only in spectral-line mode");
+          sdfits_metadata = config["sdfits_metadata"];
           local_sdfits_folder = "/data";
           if (local_sdfits["storage_folder"]) {
             if (!local_sdfits["storage_folder"].IsScalar())
@@ -305,90 +304,71 @@ public:
       if (config["Memory_pool_per_stream"])
         Memory_pool_per_stream =
             config["Memory_pool_per_stream"].as<size_t>(); // GB
-      if (config["Storage_node_ip"] && config["Storage_node_ip"].IsScalar()) {
-        Storage_node_ip = config["Storage_node_ip"].as<std::string>();
-      } else {
-        Storage_node_ip = "127.0.0.1"; // Default value
-      }
-      if (observation_mode == ObservationMode::BASEBAND) {
-        if (config["Baseband_Folder0"] &&
-            config["Baseband_Folder0"].IsScalar()) {
-          Baseband_folder0 = config["Baseband_Folder0"].as<std::string>();
+      if (baseband) {
+        if (config["Baseband_bits"] && config["Baseband_bits"].IsScalar()) {
+          Baseband_bits = config["Baseband_bits"].as<int>();
         } else {
-          throw std::runtime_error("Configuration is missing Baseband_Folder0");
+          throw std::runtime_error("Configuration is missing Baseband_bits");
         }
-        if (config["Baseband_Folder1"] &&
-            config["Baseband_Folder1"].IsScalar()) {
-          Baseband_folder1 = config["Baseband_Folder1"].as<std::string>();
-        } else {
-          throw std::runtime_error("Configuration is missing Baseband_Folder1");
+        if (Baseband_bits != 8 && Baseband_bits != 4 && Baseband_bits != 2) {
+          throw std::runtime_error("Baseband_bits must be one of 8, 4, or 2");
         }
-         if (config["Baseband_bits"] && config["Baseband_bits"].IsScalar()) {
-           Baseband_bits = config["Baseband_bits"].as<int>();
-         } else {
-           throw std::runtime_error("Configuration is missing Baseband_bits");
-         }
-         if (Baseband_bits != 8 && Baseband_bits != 4 && Baseband_bits != 2) {
-           throw std::runtime_error("Baseband_bits must be one of 8, 4, or 2");
-         }
-
-        namespace fs = std::filesystem;
-
-        const std::string observation_directory =
-            Observation_ID.empty() ? automatic_observation_directory_id()
-                                   : Observation_ID;
-        if (Observation_ID.empty())
-          logger_->warn("Manual baseband observation directory: {}",
-                        observation_directory);
-
-        Baseband_folder0 =
-            (fs::path(Baseband_folder0) / observation_directory).string();
-        fs::create_directories(Baseband_folder0);
-
-        Baseband_folder1 =
-            (fs::path(Baseband_folder1) / observation_directory).string();
-        fs::create_directories(Baseband_folder1);
+        total_nfft = Baseband_bits == 2 ? 8192 * 512 : 8192 * 256;
       }
       if (config["subband_monitor"])
         subband_monitor = config["subband_monitor"].as<bool>();
-      if (config["win_bw"])
-        win_bw = config["win_bw"].as<double>();
-      if (!std::isfinite(win_bw) || win_bw <= 0.0)
-        throw std::runtime_error("win_bw must be finite and > 0");
-      if (config["win_channels"])
-        win_channels = config["win_channels"].as<int>();
-      if (win_channels <= 0)
-        throw std::runtime_error("win_channels must be > 0");
-      // Derive the FFT length from the requested window.
-      const double requested_nfft =
-          static_cast<double>(sampling_rate) / win_bw * win_channels;
-      if (!std::isfinite(requested_nfft) || requested_nfft < 1.0 ||
-          requested_nfft > static_cast<double>(Max_nfft)) {
-        throw std::runtime_error("Calculated FFT length is out of range");
-      }
-      total_nfft = static_cast<int>(std::llround(requested_nfft));
-
-      if (config["integration_t"])
-        integration_t = config["integration_t"].as<double>();
-      (void)integration_blocks(); // Validate before creating windows/senders.
-      if (config["cal_mode"])
-        cal_mode = config["cal_mode"].as<bool>();
-      if (cal_mode && config["noise_source"]) {
-        const auto &ns = config["noise_source"];
-
-        if (ns["period_ms"])
-          noise_source.period_ms = ns["period_ms"].as<double>();
-
-        if (ns["duty_cycle"])
-          noise_source.duty_cycle = ns["duty_cycle"].as<double>();
-
-        if (ns["transition_blank_ms"])
-          noise_source.transition_blank_ms =
-              ns["transition_blank_ms"].as<double>();
+      if (spectral) {
+        if (config["win_bw"])
+          win_bw = config["win_bw"].as<double>();
+        if (!std::isfinite(win_bw) || win_bw <= 0.0)
+          throw std::runtime_error("win_bw must be finite and > 0");
+        if (config["win_channels"])
+          win_channels = config["win_channels"].as<int>();
+        if (win_channels <= 0)
+          throw std::runtime_error("win_channels must be > 0");
+        // Derive the FFT length from the requested window.
+        const double requested_nfft =
+            static_cast<double>(sampling_rate) / win_bw * win_channels;
+        if (!std::isfinite(requested_nfft) || requested_nfft < 1.0 ||
+            requested_nfft > static_cast<double>(Max_nfft)) {
+          throw std::runtime_error("Calculated FFT length is out of range");
+        }
+        total_nfft = static_cast<int>(std::llround(requested_nfft));
+      } else if (!baseband) {
+        // Continuum integrates every FFT bin into one full-subband result.
+        total_nfft = 65536;
+        win_channels = total_nfft;
+        win_bw = sampling_rate;
       }
 
-      if (cal_mode)
-        noise_source.validate();
+      if (!baseband) {
+        if (config["Storage_node_ip"] && config["Storage_node_ip"].IsScalar()) {
+          Storage_node_ip = config["Storage_node_ip"].as<std::string>();
+        } else {
+          Storage_node_ip = "127.0.0.1"; // Default value
+        }
+        if (config["integration_t"])
+          integration_t = config["integration_t"].as<double>();
+        (void)integration_blocks(); // Validate before creating windows/senders.
+        if (config["cal_mode"])
+          cal_mode = config["cal_mode"].as<bool>();
+        if (cal_mode && config["noise_source"]) {
+          const auto &ns = config["noise_source"];
+
+          if (ns["period_ms"])
+            noise_source.period_ms = ns["period_ms"].as<double>();
+
+          if (ns["duty_cycle"])
+            noise_source.duty_cycle = ns["duty_cycle"].as<double>();
+
+          if (ns["transition_blank_ms"])
+            noise_source.transition_blank_ms =
+                ns["transition_blank_ms"].as<double>();
+        }
+
+        if (cal_mode)
+          noise_source.validate();
+      }
 
       if (!config["subbands"] || !config["subbands"].IsSequence()) {
         throw std::runtime_error("Configuration is missing subbands");
@@ -397,6 +377,8 @@ public:
       if (config["subbands"].size() == 0 ||
           config["subbands"].size() > slot_count)
         throw std::runtime_error("Configure between 1 and 8 subband entries");
+      bool use_first_disk = false;
+      bool use_second_disk = false;
       int subband_id = 0;
       for (const auto &sbNode : config["subbands"]) {
         SubbandConfig *sb = new SubbandConfig();
@@ -431,14 +413,8 @@ public:
           logger_->warn("Input slot {}: configured beam {} is shared by both enabled slots; using {} as the output label",
                         sb->subband_id, configured_beam, beam_name);
         }
-        sb->gpu_id = sbNode["gpu_id"].as<int>();
         sb->start_freq = sbNode["start_freq"].as<double>();
         sb->end_freq = sbNode["end_freq"].as<double>();
-        sb->port = sbNode["port"].as<int>();
-        if (sb->port <= 0 || sb->port > 65535)
-          throw std::runtime_error(
-              "Subband result destination port must be between 1 and 65535");
-
         if (!std::isfinite(sb->start_freq) ||
             !std::isfinite(sb->end_freq) ||
             sb->end_freq <= sb->start_freq) {
@@ -450,16 +426,31 @@ public:
               "Subband bandwidth must equal the 256 MHz sampling rate");
         }
 
-        if (!sbNode["windows"] || !sbNode["windows"].IsSequence() ||
-            sbNode["windows"].size() == 0 ||
-            sbNode["windows"].size() > 4)
+        if (baseband) {
+          if (sb->subband_id < 4)
+            use_first_disk = true;
+          else
+            use_second_disk = true;
+          subbands.push_back(sb);
+          continue;
+        }
+        sb->gpu_id = sbNode["gpu_id"].as<int>();
+        sb->port = sbNode["port"].as<int>();
+        if (sb->port <= 0 || sb->port > 65535)
           throw std::runtime_error(
-              "Each enabled subband requires between 1 and 4 windows");
-        int win_id = 0;
-        for (const auto &winNode : sbNode["windows"]) {
+              "Subband result destination port must be between 1 and 65535");
+
+        const auto windows = spectral ? sbNode["windows"] : YAML::Node{};
+        if (spectral && (!windows || !windows.IsSequence() ||
+                         windows.size() == 0 || windows.size() > 4))
+          throw std::runtime_error(
+              "Each enabled spectral subband requires between 1 and 4 windows");
+        const size_t window_count = spectral ? windows.size() : 1;
+        for (size_t win_id = 0; win_id < window_count; ++win_id) {
           WindowConfig *w = new WindowConfig();
           w->port = sb->port;
-          w->center_freq = winNode["center_freq"].as<double>();
+          w->center_freq = spectral ? windows[win_id]["center_freq"].as<double>()
+                                    : sb->start_freq + sampling_rate / 2.0;
           if (!std::isfinite(w->center_freq))
             throw std::runtime_error("Window center frequency must be finite");
 
@@ -468,10 +459,10 @@ public:
           const double requested_end_freq =
               w->center_freq + win_bw / 2.0;
 
-          if (requested_start_freq < sb->start_freq) {
+          if (spectral && requested_start_freq < sb->start_freq) {
             throw std::runtime_error("Window start fre < subband start fre!");
           }
-          if (requested_end_freq > sb->end_freq) {
+          if (spectral && requested_end_freq > sb->end_freq) {
             throw std::runtime_error("Window end freq > subband end freq!");
           }
 
@@ -509,7 +500,7 @@ public:
           w->header.n_channels = win_channels;
           w->header.stokes = 4;
           w->header.cal_mode = cal_mode ? 1 : 0;
-          w->header.window_id = win_id++;
+          w->header.window_id = win_id;
           logger_->debug(
               "subband config {} -> global {} beam {} window {}: "
               "requested center {:.9f} MHz, "
@@ -534,6 +525,28 @@ public:
         subbands.push_back(slot);
       }
 
+      if (baseband) {
+        namespace fs = std::filesystem;
+
+        const std::string observation_directory =
+            Observation_ID.empty() ? automatic_observation_directory_id()
+                                   : Observation_ID;
+        if (Observation_ID.empty())
+          logger_->warn("Manual baseband observation directory: {}",
+                        observation_directory);
+
+        auto prepare_folder = [&](const char *key, std::string &folder) {
+          if (!config[key] || !config[key].IsScalar() ||
+              config[key].as<std::string>().empty())
+            throw std::runtime_error(std::string("Configuration is missing ") + key);
+          folder = (fs::path(config[key].as<std::string>()) / observation_directory).string();
+          fs::create_directories(folder);
+        };
+        if (use_first_disk)
+          prepare_folder("Baseband_Folder0", Baseband_folder0);
+        if (use_second_disk)
+          prepare_folder("Baseband_Folder1", Baseband_folder1);
+      }
     } catch (const std::exception &e) {
       logger_->error("Configuration parsing failed: {}", e.what());
       return false;
@@ -541,6 +554,8 @@ public:
     return checkConfig();
   }
   bool checkConfig() const {
+    if (observation_mode == ObservationMode::BASEBAND)
+      return true;
     bool ok = true;
 
     if (win_channels <= 0) {
