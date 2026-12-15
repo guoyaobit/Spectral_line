@@ -4,6 +4,11 @@ set -euo pipefail
 remove_source=true
 default_observation_id=
 source_roots=(/data /data1)
+streams_per_disk=${BASEBAND_STREAMS_PER_DISK:-2}
+if [[ ! "$streams_per_disk" =~ ^[1-4]$ ]]; then
+  echo "BASEBAND_STREAMS_PER_DISK must be 1, 2, 3 or 4" >&2
+  exit 2
+fi
 if [[ $# -eq 0 ]]; then
   if [[ ! -t 0 ]]; then
     echo "Interactive mode requires a terminal; use arguments for unattended runs" >&2
@@ -37,10 +42,10 @@ if [[ ${1:-} == --observation-id ]]; then
     exit 2
   fi
   default_observation_id=$2
-  export RSYNC_RSH="${RSYNC_RSH:-ssh -o BatchMode=yes -b 192.168.101.11}"
+  export RSYNC_RSH="${RSYNC_RSH:-ssh -S none -o Compression=no -o BatchMode=yes -b 192.168.101.11}"
 fi
 if [[ -n "$default_observation_id" ]]; then
-  export RSYNC_RSH="${RSYNC_RSH:-ssh -b 192.168.101.11}"
+  export RSYNC_RSH="${RSYNC_RSH:-ssh -S none -o Compression=no -b 192.168.101.11}"
   set -- /data "$default_observation_id"
   for (( gpu = 0; gpu < 6; ++gpu )); do
     for root in "${source_roots[@]}"; do
@@ -109,6 +114,7 @@ trap 'exit 143' TERM
 # Only transfer and remove files included in the initial inventory.
 filters=(--include='*/' --include='*.vdif' --exclude='*')
 declare -a directory_hosts=()
+total_bytes=0
 for entry in "$@"; do
   label=${entry%%=*}
   source=${entry#*=}
@@ -137,7 +143,8 @@ for entry in "$@"; do
   directory_hosts+=("${source%%:*}")
   printf '%s\0' "${source_dir%/}" > "$directory_list"
   count=0
-  manifest="$work_dir/files-${#manifests[@]}"
+  base=${#manifests[@]}
+  lane_bytes=()
   while IFS= read -r item; do
     [[ "$item" == '>f'* || "$item" == 'cd'* ]] || continue
     fields=${item#* }
@@ -166,14 +173,29 @@ for entry in "$@"; do
       exit 1
     fi
     seen_paths[$key]=1
-    printf '%s\0' "$relative_path" >> "$manifest"
+    # Assign each file once, preferring the least loaded connection.
+    if (( count < streams_per_disk )); then
+      lane=$count
+      lane_bytes[lane]=0
+      manifests+=("$work_dir/files-${#manifests[@]}")
+      sources+=("$source")
+      destinations+=("$destination")
+    else
+      lane=0
+      for ((j = 1; j < streams_per_disk; ++j)); do
+        if (( lane_bytes[j] < lane_bytes[lane] )); then
+          lane=$j
+        fi
+      done
+    fi
+    [[ "$size" =~ ^[0-9]+$ ]] || exit 1
+    lane_bytes[lane]=$((lane_bytes[lane] + size))
+    total_bytes=$((total_bytes + size))
+    printf '%s\0' "$relative_path" >> "${manifests[base + lane]}"
     count=$((count + 1))
   done <<< "$inventory"
   if (( count > 0 )); then
     mkdir -p -- "$destination"
-    manifests+=("$manifest")
-    sources+=("$source")
-    destinations+=("$destination")
   fi
   echo "$label: $count VDIF files from $source"
 done
@@ -208,17 +230,20 @@ transfer_files() {
       --out-format="Starting ${sources[i]}%n (%l bytes)" \
       "${options[@]}" -- "${sources[i]}" "${destinations[i]}/" &
     workers+=("$!")
-    if (( ${#workers[@]} == 12 )); then
+    if (( ${#workers[@]} == 12 * streams_per_disk )); then
       wait_for_workers || return 1
     fi
   done
   wait_for_workers
 }
 
+start_time=$(date +%s.%N)
 if ! transfer_files; then
   echo "Transfer incomplete; check remaining files and retry" >&2
   exit 1
 fi
+awk -v start="$start_time" -v end="$(date +%s.%N)" -v bytes="$total_bytes" \
+  'BEGIN { if (end > start) printf "Aggregate transfer: %.2f GB in %.2f s (%.2f MB/s)\n", bytes/1e9, end-start, bytes/1e6/(end-start) }'
 if "$remove_source"; then
   # Send only inventoried paths, children first. rmdir leaves other files intact.
   read -r -a remote_shell <<< "${RSYNC_RSH:-ssh}"
