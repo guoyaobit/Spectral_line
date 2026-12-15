@@ -473,6 +473,7 @@
           - python3-matplotlib
           - python3-numpy
           - rsync
+          - util-linux
         state: present
         update_cache: true
         cache_valid_time: 3600

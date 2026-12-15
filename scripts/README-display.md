@@ -2,7 +2,7 @@
 
 ## 调用约定
 
-所有示例均从显控节点发起，经 SSH 在 STORAGE（`manager@192.168.10.19`）执行。
+所有示例均从显控节点发起，经 SSH 在 STORAGE（`192.168.10.19`）执行。基带汇总使用 `root`，其他示例使用 `manager`。
 脚本目录为 `/opt/Spectral_line_tools/`。查询和绘图读取 STORAGE 上的文件，
 生成的图片也留在 STORAGE。基带汇总的源文件位于 GPU 节点。
 
@@ -31,30 +31,36 @@
 
 ## 1. 汇总基带数据
 
-录制结束且各节点关闭文件后执行。
+录制结束且各节点关闭文件后执行。STORAGE 上的 `root` 需要能通过 SSH 公钥登录各 GPU 节点的 `root` 账号，并已核验目标节点的主机密钥。
 
 ~~~sh
-ssh -o BatchMode=yes manager@192.168.10.19 \
+ssh -o BatchMode=yes root@192.168.10.19 \
   /opt/Spectral_line_tools/transfer_baseband.sh --observation-id scan001
 ~~~
 
 简短入口从 GPU0–GPU5 的 `/data/scan001/` 拉取 VDIF 文件，存入 STORAGE 的
 `/data/scan001/<节点标签>/`，例如 `/data/scan001/GPU0/`。六台节点应使用同一个观测编号。
 
-**默认删除已核验的源 VDIF 文件。** 任一来源汇总失败时，脚本不会进入清理阶段。
-清理阶段若中断，已确认的部分文件可能已经删除。再次执行前先核对 STORAGE 上的副本
-和各节点的剩余文件，只指定仍有待汇总文件的来源。源目录已清空时，脚本会报告未找到 VDIF。
+默认从 STORAGE 的 `192.168.101.11` 连接 `192.168.101.20` 至 `192.168.101.25`。
+脚本先清点所有来源，再将每个源目录的文件分成最多两组并行传输。
+六台节点各读取一个目录时，最多同时运行 12 个 rsync 进程。
+日志按节点显示文件清单数量和传输进度。同一观测目录只允许一个汇总任务运行。
+
+**默认逐文件删除。** rsync 确认单个 VDIF 文件传输成功或与目标文件内容一致后，就删除对应的源文件。
+其他文件传输失败时，已完成的文件保留在 STORAGE 上。可用原命令重试剩余文件。
+默认模式下，如果某个源目录已无 VDIF 文件且对应节点的目标目录中已有 VDIF 文件，脚本会提示并跳过该来源。
+只有清点时列出的文件参与本次传输和清理。
 仅复制时，在
 `--observation-id` 前加 `--keep-source`。
 
 只有部分节点参与、源目录不同或需要读取第二块盘时，显式列出本次需要汇总的来源。
 
 ~~~sh
-ssh -o BatchMode=yes manager@192.168.10.19 \
+ssh -o BatchMode=yes root@192.168.10.19 \
   "RSYNC_RSH='ssh -o BatchMode=yes -b 192.168.101.11' \
    /opt/Spectral_line_tools/transfer_baseband.sh /data scan001 \
-   GPU0=manager@192.168.101.20:/data/scan001 \
-   GPU0=manager@192.168.101.20:/data1/scan001"
+   GPU0=root@192.168.101.20:/data/scan001 \
+   GPU0=root@192.168.101.20:/data1/scan001"
 ~~~
 
 同一 SSH 地址的多个源目录可使用相同标签，归入同一个节点目录。同一标签下出现相同的相对文件路径时，脚本报告冲突并返回非零退出码。

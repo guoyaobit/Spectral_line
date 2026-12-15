@@ -49,7 +49,7 @@ if [[ -n "$default_observation_id" ]]; then
         echo "Expected a source root such as /data or /data1" >&2
         exit 2
       fi
-      set -- "$@" "GPU$gpu=${BASEBAND_SSH_USER:-manager}@192.168.101.$((20 + gpu)):${root%/}/$default_observation_id"
+      set -- "$@" "GPU$gpu=${BASEBAND_SSH_USER:-root}@192.168.101.$((20 + gpu)):${root%/}/$default_observation_id"
     done
   done
 fi
@@ -86,71 +86,110 @@ for entry in "$@"; do
   source_hosts[$label]=$host
 done
 
-# Pull completed scans sequentially to avoid saturating the storage server.
-status=0
+scan_dir="$storage_root/$observation_id"
+mkdir -p -- "$scan_dir"
+exec 9<"$scan_dir"
+if ! flock -n 9; then
+  echo "Cannot lock observation directory: $scan_dir" >&2
+  exit 1
+fi
+
+work_dir=$(mktemp -d)
+declare -a workers=() sources=() destinations=() manifests=()
+cleanup() {
+  if (( ${#workers[@]} )); then
+    kill "${workers[@]}" 2>/dev/null || true
+    wait || true
+  fi
+  rm -rf -- "$work_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Only transfer and remove files included in the initial inventory.
 filters=(--include='*/' --include='*.vdif' --exclude='*' --prune-empty-dirs)
 for entry in "$@"; do
   label=${entry%%=*}
   source=${entry#*=}
   source="${source%/}/"
-  destination="$storage_root/$observation_id/$label"
-  if ! mkdir -p -- "$destination"; then
-    status=1
-    continue
-  fi
-  # Ignore timestamps during inventory so a completed retry also counts.
+  destination="$scan_dir/$label"
+  mkdir -p -- "$destination"
   if ! inventory=$(rsync -rnsI "${filters[@]}" --out-format='%i %n' \
       -- "$source" "$destination/"); then
-    echo "Could not inventory source: $label" >&2
-    status=1
-    continue
+    echo "Could not inventory source: $source" >&2
+    exit 1
   fi
-  if ! grep -Eq '^>f' <<< "$inventory"; then
-    echo "No VDIF files found: $label" >&2
-    status=1
-    continue
-  fi
-  conflict=false
+  count=0
+  base=${#manifests[@]}
   while IFS= read -r item; do
     [[ "$item" == '>f'* ]] || continue
     relative_path=${item#* }
-    key="$label/$relative_path"
-    if [[ ${seen_paths[$key]+exists} && "${seen_paths[$key]}" != "$source" ]]; then
-      echo "Conflicting VDIF path for $label: $relative_path" >&2
-      conflict=true
-    fi
-  done <<< "$inventory"
-  if "$conflict"; then
-    status=1
-    continue
-  fi
-  while IFS= read -r item; do
-    [[ "$item" == '>f'* ]] || continue
-    key="$label/${item#* }"
-    seen_paths[$key]=$source
-  done <<< "$inventory"
-  echo "Transferring $label to $destination"
-  if ! rsync -rt -s --partial-dir=.rsync-partial --info=progress2 \
-      "${filters[@]}" -- "$source" "$destination/"; then
-    echo "Transfer failed: $label" >&2
-    status=1
-  fi
-done
-
-if "$remove_source" && [[ $status -eq 0 ]]; then
-  for entry in "$@"; do
-    label=${entry%%=*}
-    source=${entry#*=}
-    source="${source%/}/"
-    destination="$storage_root/$observation_id/$label"
-    echo "Verifying $label and removing transferred source files: $source"
-    # Rsync removes each regular source file only after receiver confirmation.
-    # Compare contents in this pass rather than trusting size and timestamp.
-    if ! rsync -rtc -s --remove-source-files --partial-dir=.rsync-partial \
-        "${filters[@]}" -- "$source" "$destination/"; then
-      echo "Source cleanup incomplete: $source" >&2
+    # Reject escaped names instead of interpreting rsync display escapes as paths.
+    if [[ "$relative_path" != *.vdif || "$relative_path" == *\\* ]]; then
+      echo "Unsupported VDIF path: $relative_path" >&2
       exit 1
     fi
+    key="$label/$relative_path"
+    if [[ ${seen_paths[$key]+exists} ]]; then
+      echo "Conflicting VDIF path for $label: $relative_path" >&2
+      exit 1
+    fi
+    seen_paths[$key]=1
+    lane=$((base + count % 2))
+    if (( count < 2 )); then
+      manifests+=("$work_dir/$lane")
+      sources+=("$source")
+      destinations+=("$destination")
+    fi
+    printf '%s\0' "$relative_path" >> "${manifests[lane]}"
+    count=$((count + 1))
+  done <<< "$inventory"
+  if (( count == 0 )); then
+    if "$remove_source" && [[ -n $(find "$destination" -type f -name '*.vdif' ! -path '*/.rsync-partial/*' -print -quit) ]]; then
+      echo "$label: empty source, existing destination files; skipping $source"
+      continue
+    fi
+    echo "No VDIF files found: $source" >&2
+    exit 1
+  fi
+  echo "$label: $count VDIF files from $source"
+done
+
+wait_for_workers() {
+  local pid failed=0
+  for pid in "${workers[@]}"; do
+    if ! wait "$pid"; then
+      failed=1
+    fi
   done
+  workers=()
+  return "$failed"
+}
+
+transfer_files() {
+  local i label
+  local -a options=()
+  if "$remove_source"; then
+    # Compare existing files by content before allowing rsync to unlink them.
+    options=(--checksum --remove-source-files)
+  fi
+  for i in "${!manifests[@]}"; do
+    label=${destinations[i]##*/}
+    echo "Transfer $label: ${sources[i]} -> ${destinations[i]}"
+    rsync -ts --from0 --files-from="${manifests[i]}" \
+      --partial-dir=.rsync-partial --out-format="Transfer $label: %n %b bytes" \
+      "${options[@]}" -- "${sources[i]}" "${destinations[i]}/" &
+    workers+=("$!")
+    if (( ${#workers[@]} == 12 )); then
+      wait_for_workers || return 1
+    fi
+  done
+  wait_for_workers
+}
+
+if ! transfer_files; then
+  echo "Transfer incomplete; check remaining files and retry" >&2
+  exit 1
 fi
-exit "$status"
+echo "Collection complete: $scan_dir"
