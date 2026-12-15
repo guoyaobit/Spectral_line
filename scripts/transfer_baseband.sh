@@ -109,17 +109,33 @@ trap 'exit 143' TERM
 
 # Only transfer and remove files included in the initial inventory.
 filters=(--include='*/' --include='*.vdif' --exclude='*' --prune-empty-dirs)
+available_sources=0
 for entry in "$@"; do
   label=${entry%%=*}
   source=${entry#*=}
   source="${source%/}/"
   destination="$scan_dir/$label"
   mkdir -p -- "$destination"
-  if ! inventory=$(rsync -rnsI "${filters[@]}" --out-format='%i %n' \
-      -- "$source" "$destination/"); then
+  if inventory=$(LC_ALL=C rsync -rnsI --rsync-path='env LC_ALL=C rsync' \
+      "${filters[@]}" --out-format='%i %n' -- "$source" "$destination/" \
+      2>"$work_dir/inventory.err"); then
+    available_sources=$((available_sources + 1))
+  else
+    rc=$?
+    # Code 23 also covers permission and I/O failures. Only skip ENOENT
+    # for the requested source directory, never a missing nested file.
+    source_dir=${source#*:}
+    if [[ $rc == 23 ]] && grep -Fq -- \
+        "change_dir \"${source_dir%/}\" failed: No such file or directory (2)" \
+        "$work_dir/inventory.err"; then
+      echo "$label: source directory missing; skipping $source"
+      continue
+    fi
+    cat "$work_dir/inventory.err" >&2
     echo "Could not inventory source: $source" >&2
     exit 1
   fi
+  cat "$work_dir/inventory.err" >&2
   count=0
   base=${#manifests[@]}
   while IFS= read -r item; do
@@ -155,6 +171,10 @@ for entry in "$@"; do
   fi
   echo "$label: $count VDIF files from $source"
 done
+if (( available_sources == 0 )); then
+  echo "No source directories found for observation $observation_id" >&2
+  exit 1
+fi
 
 wait_for_workers() {
   local pid failed=0
