@@ -78,6 +78,10 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml \
 
 ## Deploy and compile
 
+Full and code-update deployments stop, disable and mask the Avahi socket
+and service on compute nodes where installed. This disables Avahi discovery
+and `.local` name resolution through Avahi. Use fixed IPs or DNS for SSH.
+
 Both full and code-update deployments archive receiver logs to
 `/var/log/spectral-line/receiver.log` on compute nodes. Use
 `journalctl -u spectral-line.service` to view the journal. See
@@ -117,7 +121,7 @@ Code-update mode requires `/opt/Spectral_line` to exist from an earlier full
 deployment. It preserves each server's deployed `config.yaml` and `.venv`,
 stops the receiver, deletes the previous build directory, creates a clean
 Meson build, compiles it with Ninja, and verifies `build/7mm`. It skips package
-installation beyond `libzmq3-dev` and `rsync` on processing nodes, desktop
+installation beyond `libzmq3-dev`, `rsync`, `rsyslog` and `logrotate` on processing nodes, desktop
 changes, systemd unit installation, monitor changes, and summary collection.
 The storage tools play still runs for selected storage hosts. The receiver is stopped before its executable is rebuilt
 and is left stopped for coordinated startup with `service-control.sh`.

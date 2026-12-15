@@ -78,6 +78,35 @@
           {{ spectral_line_install_dir }}. Run a full deployment first.
       when: spectral_line_update_only | default(false) | bool
 
+    - name: Check for Avahi units on the receiver
+      command: systemctl show --property=LoadState --value {{ item }}
+      loop:
+        - avahi-daemon.socket
+        - avahi-daemon.service
+      register: spectral_line_avahi_units
+      changed_when: false
+      check_mode: false
+
+    - name: Stop and disable Avahi socket activation and service
+      systemd:
+        name: "{{ item.item }}"
+        state: stopped
+        enabled: false
+      loop: "{{ spectral_line_avahi_units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stdout | trim not in ['not-found', 'masked']
+
+    - name: Prevent Avahi from restarting on receiver CPUs
+      systemd:
+        name: "{{ item.item }}"
+        masked: true
+        state: stopped
+      loop: "{{ spectral_line_avahi_units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stdout | trim != 'not-found'
+
     - name: Install receiver log archiving dependencies
       apt:
         name:

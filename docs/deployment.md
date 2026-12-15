@@ -160,9 +160,13 @@ This mode preserves the remote `config.yaml` and `.venv`, stops the receiver,
 deletes the previous `build` directory, creates a clean Meson build, compiles
 it with `ninja -C build`, and verifies `build/7mm`. It ensures
 `libzmq3-dev` and `rsync` are installed on processing nodes. It skips desktop
-settings, systemd unit and monitor changes, and summary generation. It leaves
+settings, receiver and monitor unit installation, and summary generation. It leaves
 the receiver stopped for coordinated startup. Full deployments also remove the previous build directory before
 running `meson setup build` and `ninja -C build`.
+
+Both modes stop, disable and mask `avahi-daemon.socket` and
+`avahi-daemon.service` on compute nodes where installed. Use fixed IPs or DNS
+for connections that previously relied on Avahi's `.local` resolution.
 
 Both modes deploy display tools to hosts in `store_node` or
 `spectral_line_storage_servers` when included in the inventory selection.
