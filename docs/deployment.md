@@ -135,28 +135,38 @@ The executable is `build/7mm`. If CUDA is not installed under
 
 ## Deploy and build multiple servers with Ansible
 
-The repository includes `ansible/deploy.yml` for packaging the controller's
-current source tree, distributing it to the `spectral_line_servers` inventory
-group, preparing each host, and compiling the program. Targets execute
-independently, so a slow build does not hold up other hosts.
+Run commands from the controller's `Spectral_line` directory. Keep
+`Spectral_Line_Recorder` next to it when targeting STORAGE. Both repositories
+must already contain the versions you intend to deploy. Ansible uses local
+source files, including uncommitted changes.
 
-Copy and edit the inventory, verify SSH connectivity, and run the playbook:
+For a first installation, create the inventory, edit it for your cluster,
+then verify the groups and SSH access. Reuse the inventory on upgrades.
 
 ```sh
-cp ansible/inventory.example.yml ansible/inventory.yml
-ansible -i ansible/inventory.yml spectral_line_servers -m ping
+cp -n ansible/inventory.example.yml ansible/inventory.yml
+ansible-inventory -i ansible/inventory.yml --graph
+ansible -i ansible/inventory.yml all -m ping
+```
+
+Schedule deployment between scans. Follow the [coordinated stop and start
+procedure](../ansible/README.md#coordinated-start-and-stop). A full deployment
+replaces compute configurations with the supplied per-node YAML files.
+It preserves an existing Recorder configuration on STORAGE.
+
+```sh
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10
 ```
 
-To update and compile code on processing nodes that have already been
-deployed, use:
+To rebuild existing compute installations while preserving their settings
+and also update Recorder and the display tools, run the following command.
 
 ```sh
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10 \
   -e spectral_line_update_only=true
 ```
 
-This mode preserves the remote `config.yaml` and `.venv`, stops the receiver,
+On compute nodes this mode preserves the remote `config.yaml` and `.venv`, stops the receiver,
 deletes the previous `build` directory, creates a clean Meson build, compiles
 it with `ninja -C build`, and verifies `build/7mm`. It ensures
 `libzmq3-dev` and `rsync` are installed on processing nodes. It skips desktop
@@ -168,11 +178,15 @@ Both modes stop, disable and mask `avahi-daemon.socket` and
 `avahi-daemon.service` on compute nodes where installed. Use fixed IPs or DNS
 for connections that previously relied on Avahi's `.local` resolution.
 
-Both modes deploy display tools to hosts in `store_node` or
-`spectral_line_storage_servers` when included in the inventory selection.
-Use `--tags storage` to deploy only those tools and their dependencies.
-That play does not build or restart Recorder. See the
-[display integration guide](../scripts/README-display.md) for commands.
+Both modes build and install Recorder and deploy the display tools on
+`store_node` or `spectral_line_storage_servers`. Place `Spectral_Line_Recorder`
+next to the receiver checkout on the controller. The update preserves an
+existing Recorder configuration, replaces its unit and leaves it stopped.
+Use `--tags storage` for both storage tasks, `--tags recorder` for Recorder
+alone, or `--tags storage_tools` for display tools alone. Stop senders before
+updating Recorder and start Recorder first after the update.
+See [storage deployment](../ansible/README.md#storage-node) and the
+[display integration guide](../scripts/README-display.md).
 
 The playbook stops the graphical display manager on every receiver and changes
 the default boot target to `multi-user.target`. This leaves SSH, networking,
@@ -370,7 +384,9 @@ sudo systemctl disable --now spectral-line.service
 This installs the receiver without enabling it at boot. Start it explicitly
 only when the complete receiver cluster is ready.
 
-From the controller, start or stop the receiver on every inventory host with:
+The controller script targets compute receivers only. For a complete scan,
+follow [coordinated start and stop](../ansible/README.md#coordinated-start-and-stop).
+The individual compute commands are shown below.
 
 ```sh
 bash ansible/service-control.sh start

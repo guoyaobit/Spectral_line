@@ -10,7 +10,10 @@ deployment, data-format and reduction guides. Supplied configurations now use
 RF frequencies, and new native SDFITS files record `FREQTYPE=RF`.
 
 See [docs/deployment.md](docs/deployment.md) for host preparation, build,
-configuration, and start-up checks.
+configuration, and start-up checks. The [Ansible deployment](ansible/README.md#storage-node)
+also builds Recorder and installs display tools on storage hosts. Keep a local
+`Spectral_Line_Recorder` checkout alongside this repository for Recorder updates.
+[Start Recorder before the compute nodes](ansible/README.md#coordinated-start-and-stop).
 
 See [the server/subband allocation workbook](docs/数据分配新.xlsx) for the
 supplied server-to-subband reference. This document is not loaded by the

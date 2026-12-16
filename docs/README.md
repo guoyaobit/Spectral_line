@@ -27,11 +27,16 @@
 |---|---|
 | [Deployment](deployment.md) | Hardware assumptions, server/RF mapping, build, configuration and receiver services |
 | [Allocation workbook](数据分配新.xlsx) | Original server, input-port, IF and RF allocation reference |
-| [Ansible](../ansible/README.md) | Multi-server installation, static YAML deployment, summary and service control |
+| [Ansible](../ansible/README.md) | Compute and storage deployment, Recorder upgrades and coordinated service control |
 | [Result data format](result-data-format.md) | Message boundaries, headers, timestamps, products and payload sizes |
 | [Local SDFITS](local-sdfits.md) | Local disk queue, metadata, DATA layout and Recorder compatibility |
 | [ON/OFF reduction](sdfits-onoff.md) | Calibration, RF versus historical IF, smoothing, Python plots and CLASS export |
 | [Display integration](../scripts/README-display.md) | STORAGE script calls, data collection, JSON responses and plots |
+
+The [storage play](../ansible/README.md#storage-node) builds Recorder on STORAGE
+from the controller checkout and preserves the existing Recorder configuration.
+See [coordinated start and stop](../ansible/README.md#coordinated-start-and-stop)
+for the service sequence.
 
 The separate `Spectral_Line_Recorder` repository contains its own `README.md`,
 `SDFITS_REDUCTION.md` and `systemd/spectral-line-recorder.service`. Its systemd

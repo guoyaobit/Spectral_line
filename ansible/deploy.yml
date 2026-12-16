@@ -454,12 +454,22 @@
       systemd:
         daemon_reload: true
 
+- name: Build and install Recorder on storage hosts
+  hosts: store_node:spectral_line_storage_servers
+  become: true
+  gather_facts: false
+  tags: [storage, recorder]
+  vars:
+    spectral_line_recorder_source_dir: "{{ playbook_dir }}/../../Spectral_Line_Recorder"
+    recorder_root: /opt/Spectral_Line_Recorder
+  tasks:
+    - import_tasks: tasks/deploy-recorder.yml
+
 - name: Deploy display tools on storage hosts
   hosts: store_node:spectral_line_storage_servers
   become: true
   gather_facts: false
-  tags:
-    - storage
+  tags: [storage, storage_tools]
 
   vars:
     spectral_line_storage_tools_dir: /opt/Spectral_line_tools

@@ -1,0 +1,124 @@
+---
+- name: Check Recorder sources on the controller
+  stat:
+    path: "{{ spectral_line_recorder_source_dir }}/meson.build"
+  delegate_to: localhost
+  become: false
+  register: recorder_project
+
+- name: Require the local Recorder checkout
+  assert:
+    that: recorder_project.stat.isreg | default(false)
+    fail_msg: >-
+      Missing {{ spectral_line_recorder_source_dir }}/meson.build on the controller.
+      Set -e spectral_line_recorder_source_dir=/absolute/path/to/Spectral_Line_Recorder.
+
+- name: Install Recorder build and runtime dependencies
+  apt:
+    name:
+      - build-essential
+      - meson
+      - ninja-build
+      - pkg-config
+      - libcfitsio-dev
+      - libspdlog-dev
+      - libfmt-dev
+      - libyaml-cpp-dev
+      - libzmq3-dev
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Allocate a clean Recorder staging directory
+  tempfile:
+    state: directory
+    prefix: spectral-line-recorder-
+    path: /var/tmp
+  register: recorder_stage
+
+- name: Build Recorder before stopping the installed service
+  block:
+    - name: Stage only Recorder build inputs and runtime files
+      copy:
+        src: "{{ spectral_line_recorder_source_dir }}/{{ item.src }}"
+        dest: "{{ recorder_stage.path }}/{{ item.dest }}"
+      loop:
+        - { src: meson.build, dest: meson.build }
+        - { src: include/, dest: include/ }
+        - { src: src/, dest: src/ }
+        - { src: tests/, dest: tests/ }
+        - { src: config.yaml, dest: config.yaml }
+        - { src: vegas_SDFITS_template.txt, dest: vegas_SDFITS_template.txt }
+        - { src: systemd/spectral-line-recorder.service, dest: spectral-line-recorder.service }
+
+    - name: Configure the Recorder build
+      command:
+        argv: [meson, setup, build]
+        chdir: "{{ recorder_stage.path }}"
+
+    - name: Compile Recorder and its tests
+      command:
+        argv: [ninja, -C, build]
+        chdir: "{{ recorder_stage.path }}"
+
+    - name: Run Recorder tests
+      command:
+        argv: [meson, test, -C, build, --print-errorlogs]
+        chdir: "{{ recorder_stage.path }}"
+      changed_when: false
+
+    - name: Verify the staged Recorder executable
+      command:
+        argv: [test, -x, build/7mm_recorder]
+        chdir: "{{ recorder_stage.path }}"
+      changed_when: false
+
+    - name: Create the Recorder runtime directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ recorder_root }}"
+        - "{{ recorder_root }}/build"
+
+    - name: Install the initial Recorder configuration without overwriting site settings
+      copy:
+        remote_src: true
+        src: "{{ recorder_stage.path }}/config.yaml"
+        dest: "{{ recorder_root }}/config.yaml"
+        force: false
+        mode: "0640"
+
+    - name: Find the installed Recorder unit
+      service_facts:
+
+    - name: Stop Recorder before replacing runtime files
+      systemd:
+        name: spectral-line-recorder.service
+        state: stopped
+      when: "'spectral-line-recorder.service' in ansible_facts.services"
+
+    - name: Install the Recorder binary, FITS template and systemd unit
+      copy:
+        remote_src: true
+        src: "{{ recorder_stage.path }}/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: build/7mm_recorder, dest: "{{ recorder_root }}/build/7mm_recorder", mode: "0755" }
+        - { src: vegas_SDFITS_template.txt, dest: "{{ recorder_root }}/vegas_SDFITS_template.txt", mode: "0640" }
+        - { src: spectral-line-recorder.service, dest: /etc/systemd/system/spectral-line-recorder.service, mode: "0644" }
+
+    - name: Reload the unit and leave Recorder stopped for coordinated startup
+      systemd:
+        name: spectral-line-recorder.service
+        daemon_reload: true
+        state: stopped
+  always:
+    - name: Remove the temporary Recorder build
+      file:
+        path: "{{ recorder_stage.path }}"
+        state: absent

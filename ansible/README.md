@@ -1,16 +1,16 @@
 # Ansible cluster deployment
 
-The playbook packages the source tree already present on the controller, sends
-the same archive to every server, installs the non-DPDK build dependencies,
-compiles the receiver, creates the monitor Python environment, and deploys both
-components as systemd services. Only the monitor is enabled at boot; the
-receiver is installed disabled for coordinated manual startup. The deployment
-does not require the target servers to access GitHub.
+Run `ansible/deploy.yml` from the controller's `Spectral_line` checkout.
+A full deployment targets the following inventory groups.
 
-Hosts execute independently with Ansible's `free` strategy. The default five
-Ansible forks are sufficient for most clusters in this project's expected
-range of fewer than ten servers; use `--forks 10` if all hosts should run at
-once.
+| Hosts | Installed components | State after deployment |
+|---|---|---|
+| `spectral_line_servers` | Receiver and Python monitor | Receiver stopped and disabled, monitor running and enabled |
+| `store_node` or `spectral_line_storage_servers` | Recorder and display tools | Recorder stopped, boot setting preserved |
+
+The controller supplies both source trees. Targets need access to their
+package repositories. Only the compute play uses Ansible's `free` strategy.
+Use `--forks 10` to build on up to ten compute nodes concurrently.
 
 ## Requirements
 
@@ -19,10 +19,15 @@ Controller:
 - Ansible Core 2.13 or newer.
 - GNU tar.
 - SSH access to every target through a user that can use `sudo`.
+- For Recorder updates, a local `Spectral_Line_Recorder` checkout alongside
+  `Spectral_line`. See [storage node](#storage-node) for an alternate path.
 
-Targets:
+All targets require Debian or Ubuntu with systemd and apt repository access.
+STORAGE needs space in `/var/tmp` for a clean build and a writable observation
+volume before Recorder starts.
 
-- Debian or Ubuntu with access to its configured apt repositories.
+Compute nodes additionally require the following hardware and libraries.
+
 - A compatible NVIDIA driver and CUDA toolkit under `/usr/local/cuda`.
 - A preinstalled DPDK development environment discoverable as `libdpdk` through
   `pkg-config`.
@@ -35,11 +40,13 @@ driver, and operating system.
 
 ## Configure the inventory
 
-Copy the example and replace the documentation-only addresses and SSH user:
+For a first deployment, create the local inventory and edit the addresses
+and SSH user. Keep the existing inventory on upgrades.
 
 ```sh
-cp ansible/inventory.example.yml ansible/inventory.yml
-ansible -i ansible/inventory.yml spectral_line_servers -m ping
+cp -n ansible/inventory.example.yml ansible/inventory.yml
+ansible-inventory -i ansible/inventory.yml --graph
+ansible -i ansible/inventory.yml all -m ping
 ```
 
 The deployment variables are:
@@ -63,7 +70,7 @@ The deployment variables are:
   and reads their addresses automatically. Inventory values are used only when
   that discovery produces no interfaces.
 
-The systemd units are rendered from Ansible templates, so overriding
+The compute service units are rendered from Ansible templates, so overriding
 `spectral_line_install_dir`, `spectral_line_build_dir`, or
 `spectral_line_service_user` also updates their runtime paths and account.
 
@@ -87,19 +94,46 @@ Both full and code-update deployments archive receiver logs to
 `journalctl -u spectral-line.service` to view the journal. See
 [log retention and rotation](../docs/deployment.md#start-and-validate).
 
-The default deployment also installs the display scripts and their
-dependencies on storage hosts listed in the inventory. Use `--tags storage`
-only to update the storage tools without deploying the GPU nodes:
+### Storage node
+
+Both deployment modes update Recorder and the display tools on hosts in
+`store_node` or `spectral_line_storage_servers`. Schedule the deployment
+between observations. Stop senders first, including for storage-only updates.
+
+Keep the two repositories side by side on the controller. The playbook builds
+the **current local files** from `../Spectral_Line_Recorder` relative to the
+receiver repository. It does not pull from GitHub. For a different checkout,
+append `-e spectral_line_recorder_source_dir=/absolute/path/to/Spectral_Line_Recorder`.
+
+| Scope | Option |
+|---|---|
+| Compute nodes, Recorder and display tools | No tag filter |
+| Recorder and display tools | `--tags storage` |
+| Recorder only | `--tags recorder` |
+| Display tools only, without stopping Recorder | `--tags storage_tools` |
+| Compute nodes only | `--skip-tags storage` |
+
+To update Recorder alone, run this command on the controller.
 
 ```sh
-ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags storage
+ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags recorder
 ```
 
-The storage play uses the `store_node` or `spectral_line_storage_servers`
-inventory group. It installs the tools in `/opt/Spectral_line_tools/` and
-checks the shell syntax and Python entry points. See the
-[display script instructions](../scripts/README-display.md) for calls from
-the display node.
+The storage host builds Recorder in a temporary directory and runs the Meson
+tests before stopping the installed service. An unsuccessful build leaves
+the installed binary and service untouched. The playbook installs
+`build/7mm_recorder` and `vegas_SDFITS_template.txt` under
+`/opt/Spectral_Line_Recorder`, copies `config.yaml` only when missing, and
+updates `/etc/systemd/system/spectral-line-recorder.service`. It reloads systemd
+and leaves Recorder stopped without changing its boot enablement.
+Check the storage mount, result ports and observation settings, then run
+`sudo systemctl start spectral-line-recorder` on STORAGE before starting senders.
+
+Display tools are installed in `/opt/Spectral_line_tools/`. The playbook
+checks shell syntax and Python entry points. See the
+[display script instructions](../scripts/README-display.md).
+
+### Full deployment
 
 From the repository root on the controller, run:
 
@@ -123,7 +157,8 @@ stops the receiver, deletes the previous build directory, creates a clean
 Meson build, compiles it with Ninja, and verifies `build/7mm`. It skips package
 installation beyond `libzmq3-dev`, `rsync`, `rsyslog` and `logrotate` on processing nodes, desktop
 changes, systemd unit installation, monitor changes, and summary collection.
-The storage tools play still runs for selected storage hosts. The receiver is stopped before its executable is rebuilt
+The [storage node](#storage-node) steps still update Recorder, its unit and the display tools.
+The compute receiver is stopped before its executable is rebuilt
 and is left stopped for coordinated startup with `service-control.sh`.
 
 The deployment switches every receiver to `multi-user.target` and stops its
@@ -288,7 +323,38 @@ DPDK port 1 maps them to subbands 4–7. The `subbands[].port` values
 `Storage_node_ip` and are unrelated to this fixed input mapping despite using
 the same numbers.
 
-## Control all receivers
+## Coordinated start and stop
+
+`service-control.sh` controls only the compute receivers. For spectral-line
+and continuum observations, verify that the storage volume is mounted,
+that `observation_mode` and `Observation_ID` match, and that Recorder listens
+on every configured result port. Use a new observation ID for a new scan.
+
+Start Recorder first. From the controller, using the example group name, run
+the following commands and check that all expected ports are listening before
+starting the compute nodes.
+
+```sh
+ansible -i ansible/inventory.yml store_node -b -m systemd -a "name=spectral-line-recorder.service state=started"
+ansible -i ansible/inventory.yml store_node -b -m command -a "journalctl -u spectral-line-recorder.service -n 30 --no-pager"
+```
+
+Confirm a startup message for each expected port in the current run.
+Then run `bash ansible/service-control.sh start`. Results sent before Recorder
+connects can be lost. Baseband recording uses the compute nodes' local disks.
+
+At the end of the scan, stop the senders first. Check for write errors or
+forced stops in the service logs before using the files.
+
+```sh
+bash ansible/service-control.sh stop &&
+  ansible -i ansible/inventory.yml store_node -b -m systemd -a "name=spectral-line-recorder.service state=stopped"
+```
+
+If the inventory uses `spectral_line_storage_servers`, substitute that group
+for `store_node` in the commands above.
+
+## Control compute receivers only
 
 Use the cluster control script from the repository root. It targets every host
 in the `spectral_line_servers` inventory group and keeps the service disabled
