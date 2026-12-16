@@ -29,7 +29,7 @@ public:
                  size_t max_queue_bytes = 2048ULL * 1024ULL * 1024ULL);
   bool enqueue(const spectrum_header &header, const void *payload,
                size_t payload_bytes);
-  void shutdown();
+  bool shutdown();
 
 private:
   LocalSdfitsWriter() = default;
@@ -61,6 +61,7 @@ private:
 
   std::atomic<bool> enabled_{false};
   bool stopping_ = false;
+  bool write_failed_ = false; // Read only after joining the writer.
   std::string output_folder_;
   size_t max_queue_bytes_ = 0;
   size_t queued_bytes_ = 0;

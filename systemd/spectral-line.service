@@ -15,11 +15,10 @@ ExecStart=/opt/Spectral_line/build/7mm
 StandardOutput=journal
 StandardError=journal
 Restart=no
-# The receiver has no graceful signal shutdown path. Kill every worker
-# immediately so coordinated cluster stops do not wait on CUDA/DPDK threads.
-KillSignal=SIGKILL
+# Drain completed results before the forced-stop deadline.
+KillSignal=SIGTERM
 SendSIGKILL=yes
-TimeoutStopSec=2
+TimeoutStopSec=3
 KillMode=control-group
 LimitMEMLOCK=infinity
 TasksMax=infinity

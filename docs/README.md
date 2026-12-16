@@ -36,7 +36,8 @@
 The separate `Spectral_Line_Recorder` repository contains its own `README.md`,
 `SDFITS_REDUCTION.md` and `systemd/spectral-line-recorder.service`. Its systemd
 unit uses the default root account, no startup file checks, and `Restart=no`.
-It has no graceful queue-draining shutdown; stop senders before stopping Recorder.
+Stop all compute nodes first. Recorder drains its write queues and closes
+the FITS files on SIGTERM. A forced stop can still lose data.
 See that repository for installation paths and commands.
 
 ## Before an observation

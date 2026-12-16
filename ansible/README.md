@@ -173,12 +173,12 @@ installs `monitor/requirements.txt`, and renders the systemd units. The
 monitor is enabled and started, while the receiver remains disabled and
 stopped.
 
-`spectral-line.service` uses an immediate `SIGKILL` for stop operations and
-applies it to the complete service control group. This makes both
-`systemctl stop spectral-line` and `service-control.sh stop` terminate DPDK,
-CUDA, and result-sender threads without waiting for the former 20-second stop
-timeout. An in-progress baseband file may therefore end with an incomplete
-final block.
+Stop the compute nodes first, then stop Recorder. On SIGTERM or Ctrl+C,
+the receiver stops taking raw batches, discards partial integrations and
+drains completed results to the sender and local SDFITS writer. ZeroMQ
+allows up to 500 ms for pending sends without a disk acknowledgement.
+The service enforces a 3 s stop timeout. A forced kill can lose pending
+data. Check the service exit status and output logs before the next scan.
 
 After the build, the default executable path on every server is
 `/opt/Spectral_line/build/7mm`. `spectral-line.service` is not enabled at boot;

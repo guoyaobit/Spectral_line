@@ -57,6 +57,7 @@ void LocalSdfitsWriter::configure(bool enabled, std::string output_folder,
   output_folder_ = std::move(output_folder);
   max_queue_bytes_ = max_queue_bytes;
   stopping_ = false;
+  write_failed_ = false;
   enabled_.store(true, std::memory_order_release);
   worker_ = std::thread(&LocalSdfitsWriter::run, this);
 }
@@ -153,8 +154,10 @@ sdfits *LocalSdfitsWriter::get_or_create_writer(
 
 void LocalSdfitsWriter::write_job(Job &job) {
   sdfits *writer = get_or_create_writer(job.header);
-  if (writer == nullptr)
+  if (writer == nullptr) {
+    write_failed_ = true;
     return;
+  }
   writer->data_columns.data =
       reinterpret_cast<unsigned char *>(job.data.data());
   writer->data_columns.cal_on = job.header.noise_state;
@@ -166,10 +169,12 @@ void LocalSdfitsWriter::write_job(Job &job) {
   writer->data_columns.exposure = job.header.exposure;
   const int status = writer->sdfits_write_subint();
   writer->data_columns.data = nullptr;
-  if (status != 0)
+  if (status != 0) {
+    write_failed_ = true;
     GlobalConfig::getInstance().logger_->error(
         "Failed to write local SDFITS row to {}, status={}", writer->filename,
         status);
+  }
 }
 
 void LocalSdfitsWriter::run() {
@@ -186,22 +191,28 @@ void LocalSdfitsWriter::run() {
     }
     write_job(job);
   }
-  for (auto &entry : writers_)
-    if (entry.second) entry.second->sdfits_close();
+  for (auto &entry : writers_) {
+    if (entry.second && entry.second->sdfits_close() != 0) {
+      write_failed_ = true;
+      GlobalConfig::getInstance().logger_->error("Failed to close local SDFITS {}",
+                                                  entry.second->filename);
+    }
+  }
   writers_.clear();
 }
 
-void LocalSdfitsWriter::shutdown() {
+bool LocalSdfitsWriter::shutdown() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!enabled_.load(std::memory_order_acquire))
-      return;
+      return !write_failed_;
     stopping_ = true;
   }
   ready_.notify_all();
   if (worker_.joinable())
     worker_.join();
   enabled_.store(false, std::memory_order_release);
+  return !write_failed_;
 }
 
 LocalSdfitsWriter::~LocalSdfitsWriter() { shutdown(); }

@@ -7,6 +7,7 @@
 #include "spdlog/spdlog.h"
 #include <ObservationId.hpp>
 #include <SpectrumSender.hpp>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -45,6 +46,18 @@ struct PacketBatch {
   std::vector<VDIF> hdrs;
   std::vector<Packet *> pkts; // Packets for one FFT interval
 };
+
+extern std::atomic<bool> stop_requested;
+
+// Bound idle waits without consuming queued raw batches on shutdown.
+inline bool next_batch(moodycamel::BlockingReaderWriterCircularBuffer<PacketBatch *> *queue,
+                       PacketBatch *&batch) {
+  while (!stop_requested.load(std::memory_order_relaxed)) {
+    if (queue->wait_dequeue_timed(batch, 10000))
+      return !stop_requested.load(std::memory_order_relaxed);
+  }
+  return false;
+}
 
 // Integrated result stored on the host.
 struct StokesResult {

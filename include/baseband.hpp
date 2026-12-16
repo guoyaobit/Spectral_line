@@ -145,7 +145,7 @@ public:
     {
         auto &cfg = GlobalConfig::getInstance();
         PacketBatch *readblock = nullptr;
-        m_queue->wait_dequeue(readblock);
+        if (!next_batch(m_queue, readblock)) return;
         const int frames_to_write = readblock->count;
         if (frames_to_write < 0)
         {

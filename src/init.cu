@@ -75,11 +75,11 @@ void subband_thread(int subband_id) {
   CUDA_CHECK(cudaSetDevice(cfg.subbands[subband_id]->gpu_id));
   {
     std::lock_guard<std::mutex> lock(cfg.init_mutex);
-    cfg.ready_threads++;
+    ++cfg.ready_threads;
+    cfg.logger_->debug("subband {} ready {}/{}", subband_id, cfg.ready_threads,
+                       cfg.total_threads);
   }
   cfg.init_cv.notify_all();
-  cfg.logger_->debug("subband {} ready {}/{}", subband_id, cfg.ready_threads,
-                    cfg.total_threads);
   {
     cfg.logger_->debug("subband {}: spectrum line mode, PFB window generated",
                       subband_id);
@@ -87,11 +87,12 @@ void subband_thread(int subband_id) {
     // PFB/FFT parameters.
     int Nfft = cfg.total_nfft;
     std::vector<float> pfbwin(num_taps * Nfft);
+    if (stop_requested.load(std::memory_order_relaxed)) return;
     genPfbWin(pfbwin, num_taps * Nfft, num_taps);
+    if (stop_requested.load(std::memory_order_relaxed)) return;
     std::unique_ptr<GpuPfbFft> obj =
         std::make_unique<GpuPfbFft>(subband_id, pfbwin.data());
-    while (true) {
-      obj->accumulate_one_block(); // Asynchronous CPU-to-GPU copy
+    while (obj->accumulate_one_block()) {
       obj->submit_PFB_FFT();       // PFB+ FFT
       obj->StokesAcc();            // Stokes kernel
     }
@@ -102,12 +103,12 @@ void baseband_thread(int streamid) {
   std::unique_ptr<baseband> baseband_obj = std::make_unique<baseband>(streamid);
   {
     std::lock_guard<std::mutex> lock(cfg.init_mutex);
-    cfg.ready_threads++;
+    ++cfg.ready_threads;
+    cfg.logger_->debug("BASEBAND {}: ready {}/{}", streamid, cfg.ready_threads,
+                       cfg.total_threads);
   }
   cfg.init_cv.notify_all();
-  cfg.logger_->debug("BASEBAND {}: ready {}/{}", streamid, cfg.ready_threads,
-                    cfg.total_threads);
-  while (true) {
+  while (!stop_requested.load(std::memory_order_relaxed)) {
     baseband_obj->recoder();
   }
 }
@@ -121,7 +122,7 @@ size_t calc_pool_size() {
   size_t pool_size = MAX_POOL_MEMORY / batch_bytes;
   return std::max<size_t>(pool_size, 3);
 }
-int init() {
+int init(std::vector<std::thread> &workers) {
   auto &cfg = GlobalConfig::getInstance();
   // Count workers that must complete initialization.
   size_t enabled_subbands = 0;
@@ -226,6 +227,7 @@ int init() {
     }
   }
 
+  workers.reserve(cfg.max_streams);
   // Start one worker per active baseband stream or spectral subband.
   if (cfg.observation_mode == ObservationMode::BASEBAND) {
     for (int i = 0; i < cfg.max_streams; ++i) {
@@ -242,7 +244,7 @@ int init() {
       CPU_SET(cpu_id, &cpuset);
       pthread_setaffinity_np(t.native_handle(), sizeof(cpu_set_t), &cpuset);
       cfg.logger_->debug("BASEBAND {}: thread pinned to CPU {}", i, cpu_id);
-      t.detach();
+      workers.emplace_back(std::move(t));
     }
   } else {
     for (size_t i = 0; i < cfg.subbands.size(); ++i) {
@@ -260,7 +262,7 @@ int init() {
       CPU_SET(cpu_id, &cpuset);
       pthread_setaffinity_np(t.native_handle(), sizeof(cpu_set_t), &cpuset);
       cfg.logger_->debug("subband {}: thread pinned to CPU {}", i, cpu_id);
-      t.detach();
+      workers.emplace_back(std::move(t));
     }
   }
 

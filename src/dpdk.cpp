@@ -195,7 +195,7 @@ static int locre_drop(void *arg) {
       "Running locre_drop thread on port {} ,queue {} ,on core {}", port,
       queue_id, lcore_id);
 
-  while (1) {
+  while (!stop_requested.load(std::memory_order_relaxed)) {
     nb_rx = rte_eth_rx_burst(port, queue_id, bufs, BURST_SIZE);
     if (nb_rx == 0)
       continue;
@@ -289,7 +289,7 @@ static int recv2mem(void *args) {
   int monitor_fd = -1;
   uint8_t *monitor_ptr = nullptr;
   uint32_t latest_monitor_second = 0;
-  while (1) {
+  while (!stop_requested.load(std::memory_order_relaxed)) {
     /*
      * =========================================================
      * Receive one packet burst.
@@ -477,9 +477,17 @@ static int recv2mem(void *args) {
             cfg.logger_->warn(
                 "Pktdata queue {} full event {}; applying backpressure",
                 stream_id, queue_full_events);
-            queue.wait_enqueue(batch);
+            while (!queue.wait_enqueue_timed(batch, 10000)) {
+              if (stop_requested.load(std::memory_order_relaxed)) break;
+            }
           }
 
+          if (unlikely(stop_requested.load(std::memory_order_relaxed))) {
+            // Only the current packet and burst tail are still unaccounted for.
+            rte_pktmbuf_free_bulk(bufs + i, nb_rx - i);
+            if (nb_free) rte_pktmbuf_free_bulk(free_bufs, nb_free);
+            goto stopped;
+          }
           prebatchid++;
 
           /*
@@ -558,6 +566,9 @@ static int recv2mem(void *args) {
     }
   }
 
+stopped:
+  if (monitor_ptr) munmap(monitor_ptr, MONITOR_SIZE);
+  if (monitor_fd >= 0) close(monitor_fd);
   return 0;
 }
 // Resolve a DPDK port identifier by device name.

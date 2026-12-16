@@ -278,8 +278,7 @@ public:
       memset(slot.data, 0, SLOT_SIZE);
       CUDA_CHECK(cudaEventCreateWithFlags(&slot.event, cudaEventBlockingSync));
     }
-    std::thread pushresult([this]() { send_data(); });
-    pushresult.detach();;
+    sender_thread_ = std::thread(&GpuPfbFft::send_data, this);
   }
   void send_data() {
     int idx = 0;
@@ -328,7 +327,10 @@ public:
     while (1) {
       log_connection_events();
       auto &slot = m_hring[idx];
+      // Acquire producer completion before checking the last published slot.
+      const bool done = producer_done_.load(std::memory_order_acquire);
       if (!slot.used.load(std::memory_order_acquire)) {
+        if (done) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         continue;
       }
@@ -406,8 +408,20 @@ public:
         idx = (idx + 1) % NUM_SLOTS;
       }
     }
+    for (auto *window : m_config->windows) window->sender.close();
+    if (m_result_send_failures)
+      cfg.logger_->warn("Subband {}: {} result sends failed", m_subband_id,
+                        m_result_send_failures);
   }
-  ~GpuPfbFft() {}
+  ~GpuPfbFft() {
+    // sD2H depends on both PFB/FFT streams. No more host slots follow.
+    producer_done_.store(true, std::memory_order_release);
+    sender_thread_.join();
+    const auto error = cudaStreamSynchronize(sD2H);
+    if (error != cudaSuccess)
+      GlobalConfig::getInstance().logger_->error("Subband {} shutdown: {}",
+                                                 m_subband_id, cudaGetErrorString(error));
+  }
   void update_noise_state(NoiseState new_state)
 {
     auto &cfg = GlobalConfig::getInstance();
@@ -492,15 +506,16 @@ public:
     PacketBatch *readblockA = nullptr;
     PacketBatch *readblockB = nullptr;
 
-    m_queueA->wait_dequeue(readblockA);
-    m_queueB->wait_dequeue(readblockB);
+    if (!next_batch(m_queueA, readblockA) || !next_batch(m_queueB, readblockB))
+      return false;
     bool alignment_gap = false;
     while (readblockA->batch_id != readblockB->batch_id) {
       alignment_gap = true;
-      if (readblockA->batch_id < readblockB->batch_id)
-        m_queueA->wait_dequeue(readblockA);
-      else
-        m_queueB->wait_dequeue(readblockB);
+      if (readblockA->batch_id < readblockB->batch_id) {
+        if (!next_batch(m_queueA, readblockA)) return false;
+      } else if (!next_batch(m_queueB, readblockB)) {
+        return false;
+      }
     }
     if (cfg.Debug_mode) {
       const auto queued = m_queueA->size_approx();
@@ -821,6 +836,8 @@ private:
   }
 
 private:
+  std::thread sender_thread_;
+  std::atomic<bool> producer_done_{false};
   moodycamel::BlockingReaderWriterCircularBuffer<PacketBatch *> *m_queueA;
   moodycamel::BlockingReaderWriterCircularBuffer<PacketBatch *> *m_queueB;
   int m_subband_id;

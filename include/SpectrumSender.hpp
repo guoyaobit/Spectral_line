@@ -69,15 +69,14 @@ public:
   SpectrumSender(const SpectrumSender &) = delete;
   SpectrumSender &operator=(const SpectrumSender &) = delete;
 
-  ~SpectrumSender() {
-    // A ZeroMQ socket must be closed by its owning thread. During normal
-    // operation the GPU worker lives for the process lifetime, so static
-    // teardown may run on another thread; the OS then releases the socket.
-    if (socket_ != nullptr && owner_thread_ == std::this_thread::get_id())
-      zmq_close(socket_);
-    if (monitor_socket_ != nullptr &&
-        owner_thread_ == std::this_thread::get_id())
-      zmq_close(monitor_socket_);
+  ~SpectrumSender() { close(); }
+
+  void close() {
+    if (owner_thread_ != std::this_thread::get_id()) return;
+    if (socket_) zmq_close(socket_);
+    if (monitor_socket_) zmq_close(monitor_socket_);
+    socket_ = nullptr;
+    monitor_socket_ = nullptr;
   }
 
   void init(const std::string &ip, uint16_t port, uint16_t server_id) {
@@ -258,6 +257,7 @@ private:
 
     const int one = 1;
     const int zero = 0;
+    const int linger_ms = 500;
     // Keep at most one result per logical window in ZeroMQ. This bounds stale
     // data when the Writer stops and makes subsequent non-blocking sends drop.
     const int send_hwm = 1;
@@ -268,7 +268,7 @@ private:
     if (zmq_setsockopt(monitor, ZMQ_LINGER, &zero, sizeof(zero)) != 0 ||
         zmq_connect(monitor, monitor_endpoint.c_str()) != 0 ||
         zmq_setsockopt(candidate, ZMQ_IMMEDIATE, &one, sizeof(one)) != 0 ||
-        zmq_setsockopt(candidate, ZMQ_LINGER, &zero, sizeof(zero)) != 0 ||
+        zmq_setsockopt(candidate, ZMQ_LINGER, &linger_ms, sizeof(linger_ms)) != 0 ||
         zmq_setsockopt(candidate, ZMQ_SNDHWM, &send_hwm,
                        sizeof(send_hwm)) != 0 ||
         zmq_setsockopt(candidate, ZMQ_SNDTIMEO, &zero, sizeof(zero)) != 0 ||

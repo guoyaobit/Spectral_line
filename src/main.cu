@@ -3,6 +3,7 @@
 #include <Globalcfg.hpp>
 #include <LocalSdfitsWriter.hpp>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <inttypes.h>
 #include <iostream>
@@ -31,15 +32,25 @@ static void remove_stale_monitor_files(GlobalConfig &cfg) {
                     removed_files, cfg.ServerID);
 }
 
-// DPDK thread entry point.
-void *dpdk_thread(void *) {
-  dpdk();
-  return nullptr;
+extern int init(std::vector<std::thread> &workers);
+static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "Stop flag must be signal safe");
+std::atomic<bool> stop_requested{false};
+static void request_stop(int) {
+  stop_requested.store(true, std::memory_order_relaxed);
 }
-extern int init();
 int main() {
   auto &cfg = GlobalConfig::getInstance();
   cfg.initlog();
+  struct sigaction action{};
+  action.sa_handler = request_stop;
+  action.sa_flags = SA_RESTART;
+  sigemptyset(&action.sa_mask);
+  if (sigaction(SIGTERM, &action, nullptr) || sigaction(SIGINT, &action, nullptr)) {
+    cfg.logger_->critical("Cannot install stop handler: {}", std::strerror(errno));
+    return 1;
+  }
+  std::vector<std::thread> workers;
+  int status = 0;
   try {
     if (!cfg.initFromYaml("config.yaml")) {
       return 1;
@@ -48,17 +59,29 @@ int main() {
         cfg.local_sdfits_enabled, cfg.local_sdfits_folder,
         cfg.local_sdfits_queue_bytes);
     remove_stale_monitor_files(cfg);
-    init();
+    init(workers);
     std::unique_lock<std::mutex> lock(cfg.init_mutex);
     cfg.init_cv.wait(lock,
                      [&cfg] { return cfg.ready_threads == cfg.total_threads; });
     cfg.logger_->info("All subband threads are ready");
-    pthread_t dpdk_t;
-    pthread_create(&dpdk_t, NULL, dpdk_thread, NULL);
-    pthread_join(dpdk_t, NULL);
-    return 0;
+    lock.unlock();
+    if (!stop_requested.load(std::memory_order_relaxed)) {
+      std::thread receiver([&status] { status = dpdk(); });
+      receiver.join();
+    }
   } catch (const std::exception &e) {
     cfg.logger_->critical("Fatal initialization error: {}", e.what());
-    return 1;
+    status = 1;
   }
+  stop_requested.store(true, std::memory_order_relaxed);
+  for (auto &worker : workers) worker.join();
+  if (!LocalSdfitsWriter::instance().shutdown()) status = 1;
+  if (cfg.observation_mode != ObservationMode::BASEBAND) {
+    if (void *context = spectrum_zmq_context()) {
+      while (zmq_ctx_term(context) != 0) {
+        if (zmq_errno() != EINTR) return 1;
+      }
+    }
+  }
+  return status;
 }
