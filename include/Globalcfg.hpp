@@ -468,8 +468,11 @@ public:
 
           const double channel_bw_hz =
               static_cast<double>(sampling_rate) / total_nfft;
+          // The rounded FFT length can make the actual bandwidth differ from
+          // win_bw. Align the midpoint of [start, end) on the actual FFT grid.
           const long long start_idx = std::llround(
-              (requested_start_freq - sb->start_freq) / channel_bw_hz);
+              (w->center_freq - sb->start_freq) / channel_bw_hz -
+              0.5 * win_channels);
           if (start_idx < 0 ||
               static_cast<unsigned long long>(start_idx) +
                       static_cast<unsigned long long>(win_channels) >
@@ -503,11 +506,12 @@ public:
           w->header.window_id = win_id;
           logger_->debug(
               "subband config {} -> global {} beam {} window {}: "
-              "requested center {:.9f} MHz, "
+              "requested center {:.9f} MHz, center offset {:+.6f} Hz, "
               "output [{:.9f}, {:.9f}) MHz, channel width {:.9f} Hz, "
               "destination {}:{}",
               sb->subband_id, w->header.subband_id, beam_name,
               w->header.window_id, w->center_freq / 1e6,
+              (w->start_freq - w->center_freq) + 0.5 * w->BW,
               w->start_freq / 1e6, w->end_freq / 1e6, channel_bw_hz,
               Storage_node_ip, w->port);
           sb->windows.push_back(w);

@@ -278,9 +278,12 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   parameters describe the external noise source; they do not drive its switch.
 - `subbands[].windows[].center_freq`: requested center frequency for each
   spectral window. All windows use the global `win_bw` and `win_channels`.
-  Frequencies are calculated in double precision and the requested window is
-  aligned to the nearest FFT channel. At startup, the receiver logs the actual
-  output interval as `[start, end)` for every window. The spectrum header stores
+  Each window uses the actual FFT spacing `df = 256e6 / total_nfft`.
+  Its first channel index is `round((center_freq - start_freq) / df - win_channels / 2.0)`,
+  where `start_freq` is the subband start. The midpoint of `[start, end)`
+  can differ from the requested center by up to half a channel. With
+  `Debug: true`, startup logs show the signed offset (actual minus requested)
+  and the actual output interval for each window. The spectrum header stores
   the actual center frequency of channel 0 in `start_freq_hz`; consumers derive
   the exclusive cutoff as `start_freq_hz + n_channels * channel_bw_hz` and the
   final channel center as `start_freq_hz + (n_channels - 1) * channel_bw_hz`.
