@@ -90,14 +90,19 @@
         force: false
         mode: "0640"
 
-    - name: Find the installed Recorder unit
-      service_facts:
+    - name: Check the Recorder unit load state
+      command:
+        argv: [systemctl, show, --property=LoadState, --value, spectral-line-recorder.service]
+      register: recorder_unit
+      changed_when: false
+      check_mode: false
+      failed_when: recorder_unit.rc != 0 or (recorder_unit.stdout | trim) not in ['loaded', 'not-found']
 
     - name: Stop Recorder before replacing runtime files
       systemd:
         name: spectral-line-recorder.service
         state: stopped
-      when: "'spectral-line-recorder.service' in ansible_facts.services"
+      when: recorder_unit.stdout | trim == 'loaded'
 
     - name: Install the Recorder binary, FITS template and systemd unit
       copy:
