@@ -36,7 +36,6 @@ STREAM_PATTERN = "server_*_stream_*.bin"
 HEADER_SIZE = 32
 PAYLOAD_SIZE = 8192
 SAMPLE_RATE = 256e6
-ADC_PLOT_SAMPLES = 1024
 POLL_INTERVAL_SECONDS = 1.0
 DEFAULT_RENDER_INTERVAL_SECONDS = 2.0
 HIGH_SIZE = (12, 4.5)
@@ -225,77 +224,103 @@ def save_versions(figure, output_dir, identity, type_id):
     return high_path, thumbnail_path
 
 
-def render_adc(real, imag, output_dir, identity):
-    count = min(ADC_PLOT_SAMPLES, real.size)
-    sample_index = np.arange(count)
-    time_us = sample_index / SAMPLE_RATE * 1e6
+I_COLOR = "#1264a3"
+Q_COLOR = "#c45109"
+
+
+def diagnostic_axes(identity, title, left, right, colors=(I_COLOR, Q_COLOR)):
     figure, axes = plt.subplots(figsize=HIGH_SIZE)
+    figure.subplots_adjust(left=0.085, right=0.975, bottom=0.14, top=0.81)
+    figure.suptitle(plot_title(identity, title), fontsize=14, weight="bold")
+    for x, label, color in zip((0.27, 0.74), (left, right), colors):
+        figure.text(x, 0.87, label, ha="center", color=color, fontsize=11)
+    axes.set_axisbelow(True)
+    axes.grid(alpha=0.25)
+    return figure, axes
+
+
+def render_adc(real, imag, output_dir, identity):
+    def summary(name, samples):
+        return "%s   Mean %+.2f    RMS %.2f    |Peak| %.0f" % (
+            name, samples.mean(), np.sqrt(np.mean(samples ** 2)),
+            np.max(np.abs(samples))
+        )
+
+    time_us = np.arange(real.size) / SAMPLE_RATE * 1e6
+    figure, axes = diagnostic_axes(
+        identity, "ADC Waveform", summary("I", real), summary("Q", imag)
+    )
     try:
-        axes.plot(time_us, real[:count], linewidth=0.8, label="Real")
-        axes.plot(time_us, imag[:count], linewidth=0.8, alpha=0.8, label="Imag")
-        axes.set_title(plot_title(identity, "Raw ADC Samples"))
-        axes.set_xlabel("Time (us)")
-        axes.set_ylabel("ADC value")
-        #axes.set_ylim(-132, 132)
-        axes.grid(alpha=0.3)
-        axes.legend(loc="upper right", ncol=2)
-        figure.tight_layout()
+        axes.plot(time_us, real, linewidth=0.6, color=I_COLOR, alpha=0.8)
+        axes.plot(time_us, imag, linewidth=0.6, color=Q_COLOR, alpha=0.7)
+        axes.set_xlabel("Time (µs)")
+        axes.set_ylabel("ADC counts")
+        axes.set_xlim(0, real.size / SAMPLE_RATE * 1e6)
+        axes.set_yticks([-128, -96, -64, -32, 0, 32, 64, 96, 127])
+        axes.set_ylim(-128, 127)
         return save_versions(figure, output_dir, identity, 1)
     finally:
         plt.close(figure)
 
 
 def render_fft(real, imag, output_dir, identity):
-    signal = real.astype(np.float32) + 1j * imag.astype(np.float32)
-    spectrum = np.fft.fftshift(np.fft.fft(signal))
+    # Unit-amplitude complex tone at a bin centre is 0 dBFS. Keep DC visible.
+    signal = (real + 1j * imag) / 128.0
+    spectrum = np.fft.fftshift(np.fft.fft(signal)) / signal.size
     power = np.abs(spectrum) ** 2
-    reference = max(float(np.max(power)), np.finfo(np.float32).tiny)
-    power_db = 10.0 * np.log10(power / reference + 1e-12)
+    power_db = 10.0 * np.log10(np.maximum(power, 1e-15))
     frequency_mhz = (
         np.fft.fftshift(np.fft.fftfreq(signal.size, d=1.0 / SAMPLE_RATE)) / 1e6
     )
-
-    figure, axes = plt.subplots(figsize=HIGH_SIZE)
+    total = float(np.sum(power))
+    if total > 0:
+        peak = int(np.argmax(power))
+        level = "Total power  %.2f dBFS" % (10.0 * np.log10(total))
+        peak_label = "Peak  %.2f dBFS/bin at %+.4f MHz" % (
+            power_db[peak], frequency_mhz[peak]
+        )
+    else:
+        level, peak_label = "All samples zero", "No spectral peak"
+    figure, axes = diagnostic_axes(
+        identity, "FFT Spectrum", level, peak_label, (I_COLOR, I_COLOR)
+    )
     try:
-        axes.plot(frequency_mhz, power_db, linewidth=0.8)
-        axes.set_title(plot_title(identity, "FFT Spectrum"))
-        axes.set_xlabel("Frequency (MHz)")
-        axes.set_ylabel("Relative power (dB)")
-        axes.set_xlim(frequency_mhz[0], frequency_mhz[-1])
-        axes.grid(alpha=0.3)
-        figure.tight_layout()
+        axes.plot(frequency_mhz, power_db, linewidth=0.65, color=I_COLOR)
+        axes.set_xlabel("Frequency offset (MHz)")
+        axes.set_ylabel("Power (dBFS/bin)")
+        half_band = SAMPLE_RATE / 2e6
+        axes.set_xticks(np.linspace(-half_band, half_band, 9))
+        axes.set_xlim(-half_band, half_band)
+        axes.set_ylim(-110, 5)
         return save_versions(figure, output_dir, identity, 3)
     finally:
         plt.close(figure)
 
 
 def render_histogram(real, imag, output_dir, identity):
-    bins = np.arange(-128.5, 128.6, 2.0)
-    figure, axes = plt.subplots(figsize=HIGH_SIZE)
-    try:
-        axes.hist(
-            real,
-            bins=bins,
-            density=True,
-            alpha=0.55,
-            label="Real",
-            color="tab:blue",
-                )
-        axes.hist(
-            imag,
-            bins=bins,
-            density=True,
-            alpha=0.55,
-            label="Imag",
-            color="tab:orange",
+    def distribution(name, samples):
+        counts = np.bincount(samples.astype(np.int16) + 128, minlength=256)
+        probability = counts * (100.0 / samples.size)
+        # Rail occupancy includes valid extrema as well as clipped samples.
+        label = "%s   Mean %+.2f    Std %.2f    Rails %.3f%%" % (
+            name, samples.mean(), samples.std(), probability[0] + probability[-1]
         )
-        axes.set_title(plot_title(identity, "ADC Value Distribution"))
-        axes.set_xlabel("ADC value")
-        axes.set_ylabel("Probability density")
-        axes.set_xlim(-128, 127)
-        axes.grid(axis="y", alpha=0.3)
-        axes.legend(loc="upper right")
-        figure.tight_layout()
+        return probability, label
+
+    i_prob, i_label = distribution("I", real)
+    q_prob, q_label = distribution("Q", imag)
+    figure, axes = diagnostic_axes(identity, "ADC Distribution", i_label, q_label)
+    try:
+        edges = np.arange(-128.5, 128.5)
+        for probability, color in ((i_prob, I_COLOR), (q_prob, Q_COLOR)):
+            heights = np.append(probability, probability[-1])
+            axes.fill_between(edges, heights, step="post", alpha=0.2, color=color)
+            axes.step(edges, heights, where="post", linewidth=1, color=color)
+        axes.set_xlabel("ADC counts")
+        axes.set_ylabel("Probability (%)")
+        axes.set_xticks([-128, -96, -64, -32, 0, 32, 64, 96, 127])
+        axes.set_xlim(edges[0], edges[-1])
+        axes.set_ylim(bottom=0)
         return save_versions(figure, output_dir, identity, 2)
     finally:
         plt.close(figure)

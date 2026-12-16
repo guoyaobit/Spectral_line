@@ -477,10 +477,22 @@ active and the changed streams are retried during the next scan.
 
 Monitor images are JPEG files named
 `<subband>_<beam>_<polarization>_<type>_<quality>.jpg`. The global subband
-number is `ServerID * 4 + stream_id / 4`, producing IDs 0 through 31 across
-GPU0 through GPU7. Beam A/B and polarization X/Y are derived from the fixed
-input stream order. Type `1` is raw ADC, type `2` is the
-normal-distribution histogram, and type `3` is the frequency spectrum.
+display number is `ServerID * 4 + stream_id // 4 + 1`, producing IDs 1 through
+32 across GPU0 through GPU7. Beam A/B and polarization X/Y are derived from
+the fixed input stream order. Each plot uses all 4096 complex samples from
+one 16 µs FPGA frame. Values describe the quantized subband output.
+
+- Type `1` shows I (blue) and Q (orange) on a fixed −128 to 127 count scale.
+  Mean, RMS including DC, and absolute peak are in counts.
+- Type `2` shows the percentage of samples at each of the 256 codes.
+  Each component sums to 100%. Rails is the combined percentage at −128
+  and 127. Reaching either code alone does not prove clipping.
+- Type `3` shows a rectangular-window FFT with DC retained. Frequency is
+  relative to the subband center, with 62.5 kHz spacing. Power per bin is
+  `|FFT(I + jQ) / (128 * 4096)|²` in linear units. A bin-centered complex
+  tone of amplitude 128 counts defines 0 dBFS. Total power sums all bins
+  before conversion to dBFS. The display range is −110 to +5 dBFS/bin.
+
 High-resolution files end in `_hq.jpg`; thumbnails end in `_lq.jpg`.
 Both qualities are written directly to `/dev/shm/monitor_plots/`; no
 `high_resolution` or `thumbnails` subdirectories are used.
