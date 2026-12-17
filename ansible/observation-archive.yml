@@ -11,7 +11,7 @@
   tasks:
     - name: Install archive dependencies
       apt:
-        name: [python3, python3-yaml, openssh-client]
+        name: [python3, python3-yaml, openssh-client, gzip]
         state: present
 
     - name: Create private observation state and hook directories
@@ -23,6 +23,8 @@
         mode: "{{ item.mode }}"
       loop:
         - {path: /var/lib/spectral-line-archive, mode: "0700"}
+        - {path: /var/log/spectral-line/observations, mode: "0700"}
+        - {path: /etc/systemd/system/spectral-line-logrotate.service.d, mode: "0755"}
         - {path: /usr/local/lib/spectral-line, mode: "0755"}
         - {path: "/etc/systemd/system/{{ archive_unit }}.service.d", mode: "0755"}
 
@@ -40,6 +42,14 @@
           [Service]
           ExecStartPre=-/usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py start {{ archive_role }}
           ExecStopPost=-/usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py stop {{ archive_role }}
+
+    - name: Maintain observation logs after the existing rotation check
+      copy:
+        dest: /etc/systemd/system/spectral-line-logrotate.service.d/50-observations.conf
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStartPost=/usr/bin/nice -n 15 /usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py maintain
 
     - name: Configure collection on STORAGE
       when: not (is_receiver | bool)
@@ -77,6 +87,12 @@
     - name: Reload unit definitions without restarting observation services
       systemd:
         daemon_reload: true
+
+    - name: Ensure the existing rotation timer is enabled
+      systemd:
+        name: spectral-line-logrotate.timer
+        enabled: true
+        state: started
 
     - name: Start the collection timer on STORAGE
       systemd:

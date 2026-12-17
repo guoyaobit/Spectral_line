@@ -544,7 +544,11 @@ Full Ansible deployment adds local receiver and Recorder lifecycle hooks.
 STORAGE collects completed service journals over SSH into
 `/data/<Observation_ID>/logs/`. Set an explicit unique ID and verify that
 STORAGE can connect to each GPU data address before observing. Baseband
-scans do not require Recorder. See the [archive installation and retry
+scans do not require Recorder. Local copies under
+`/var/log/spectral-line/observations/` are compressed 30 days after the
+observation ends and kept for up to 365 days. The 100 GB per-host quota can
+remove older acknowledged copies sooner. Pending copies are protected.
+See the [archive installation and retry
 instructions](../ansible/README.md#automatic-observation-archives-on-storage).
 
 ## Install the monitor as a systemd service

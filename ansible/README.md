@@ -340,14 +340,16 @@ the same numbers.
 
 ## Automatic observation archives on STORAGE
 
-Full deployment installs the archive hooks and timer. To add only archiving
-to an installed cluster between observations, run from the project root:
+Full deployment installs the archive hooks and timers. For an existing cluster
+with the project's `spectral-line-logrotate.timer` already installed on each
+host, update only archiving between observations from the project root:
 
 ```sh
 ansible-playbook -i ansible/inventory.yml ansible/observation-archive.yml
 ```
 
-This reloads systemd definitions and starts the timer on STORAGE. It does
+This reloads systemd definitions, enables local maintenance on observation
+hosts and starts the collection timer on STORAGE. It does
 not restart the receiver or Recorder. Hooks apply to subsequent service runs.
 The compute-only code update path skips this installation.
 
@@ -361,10 +363,10 @@ The compute-only code update path skips this installation.
   `192.168.101.25` for GPU0–5. Override `spectral_line_archive_ip` per GPU
   in inventory. The playbook does not configure SSH credentials or networking.
 * STORAGE polls in parallel 10 seconds after each collection finishes.
-  It matches each journal by service and invocation, verifies the startup ID,
-  and publishes completed files by atomic rename. Failed exports stay pending
-  for retry. Journals must retain the startup marker until export succeeds.
-  The original journals remain on each host.
+  It reads the local snapshot when available, otherwise queries the journal by
+  service and invocation. It verifies the startup ID and publishes completed
+  files by atomic rename. Failed exports stay pending for retry. Journals
+  must retain the startup marker until a snapshot or export succeeds.
 * Read `/data/<Observation_ID>/logs/` as root on STORAGE. It contains
   `GPU*.log`, Recorder's `STORAGE.log` when applicable, `errors.log` (including
   warnings), `summary.txt` and `summary.json`. Additional runs on the same host
@@ -381,6 +383,31 @@ Inspect or trigger a retry on STORAGE:
 systemctl status spectral-line-log-collector.timer
 sudo journalctl -u spectral-line-log-collector.service -n 50 --no-pager
 sudo systemctl start spectral-line-log-collector.service
+```
+
+### Local observation log retention
+
+On each GPU and STORAGE, the existing `spectral-line-logrotate.timer` checks
+every ten minutes. A low-priority step after rotation exports finished
+observations to `/var/log/spectral-line/observations/<Observation_ID>.log`.
+When the same ID is reused, the invocation ID distinguishes additional files.
+Use the existing journal or rolling service log during observation.
+
+* Age is measured from the recorded UTC service end, not file modification.
+  STORAGE acknowledgment changes the local marker from `.pending` to
+  `.archived`. Only acknowledged snapshots are compressed or removed.
+* At 30 days, local logs become `.log.gz`. At 365 days they expire.
+  After compression the worker enforces 100 GB (100,000,000,000 bytes) per
+  host by removing the oldest acknowledged snapshots first, even if younger
+  than 30 days. Unconfirmed logs can exceed this limit and trigger a warning.
+* The limit applies only to the local observation directory. It excludes
+  journal storage, rolling rsyslog files and central `/data` archives.
+  Existing logrotate policies and manual journal queries are unchanged.
+
+```sh
+systemctl status spectral-line-logrotate.timer
+sudo journalctl -u spectral-line-logrotate.service -n 30 --no-pager
+sudo ls -lh /var/log/spectral-line/observations/
 ```
 
 ## Query logs by Observation_ID

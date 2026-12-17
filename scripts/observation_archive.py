@@ -3,16 +3,23 @@
 import argparse
 import concurrent.futures
 import datetime
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 
 STATE = Path("/var/lib/spectral-line-archive")
+LOCAL = Path("/var/log/spectral-line/observations")
+COMPRESS_AFTER = 30 * 86400
+EXPIRE_AFTER = 365 * 86400
+LOCAL_LIMIT = 100 * 1000 ** 3
 DATA = Path("/data")
 CONFIG = Path("/etc/spectral-line-archive.json")
 SCRIPT = "/usr/local/lib/spectral-line/observation_archive.py"
@@ -90,6 +97,87 @@ def pending(address):
     return [json.loads(line) for line in data.splitlines()]
 
 
+def local_path(item):
+    obs, run = item["obs"], item["run"]
+    if not valid_obs(obs) or not RUN.fullmatch(run) or LOCAL.is_symlink():
+        raise ValueError("Invalid local log path")
+    primary = LOCAL / (obs + ".log")
+    alternate = LOCAL / (obs + "." + run + ".log")
+    for path in (alternate, primary):
+        for candidate in (path, path.with_suffix(".log.gz")):
+            if candidate.exists() and has_run(candidate, run):
+                return candidate
+    if primary.exists() or primary.with_suffix(".log.gz").exists():
+        if alternate.exists() or alternate.with_suffix(".log.gz").exists():
+            raise ValueError("Conflicting local log")
+        return alternate
+    return primary
+
+
+def snapshot(item, path, address=None):
+    unit = "spectral-line-recorder.service" if item["mode"] == "recorder" else "spectral-line.service"
+    with atomic(path) as out:
+        out.write("--- {} invocation={} ---\n".format(unit, item["run"]))
+        out.flush()
+        if item.get("snapshot_ready"):
+            args = ["/usr/bin/python3", SCRIPT, "read", item["run"]]
+        else:
+            args = ["journalctl", "-q", "--no-pager", "-o", "short-iso-precise",
+                    "_SYSTEMD_UNIT=" + unit, "_SYSTEMD_INVOCATION_ID=" + item["run"]]
+        command(address, args, stdout=out, timeout=600)
+        out.seek(0)
+        if not any("Observation_ID = " + item["obs"] + " (spectrum obs_id=" in line
+                   for line in out):
+            raise ValueError("Missing journal marker for " + item["obs"])
+
+
+def maintain():
+    # Only this timer writes local snapshots. Collection may acknowledge a run
+    # during export. A pending snapshot is never eligible for deletion.
+    now = time.time()
+    retained = []
+    failed = False
+    for marker in STATE.iterdir():
+        if marker.suffix not in (".pending", ".archived"):
+            continue
+        try:
+            item = json.loads(marker.read_text())
+            if item["run"] != marker.stem:
+                raise ValueError("Mismatched invocation")
+            path = local_path(item)
+            if not path.exists():
+                snapshot(item, path)
+            if marker.suffix == ".pending":
+                continue
+            end = datetime.datetime.fromisoformat(item["end"]).timestamp()
+            if now - end >= EXPIRE_AFTER:
+                path.unlink()
+                marker.unlink()
+                continue
+            if now - end >= COMPRESS_AFTER and path.suffix == ".log":
+                subprocess.run(["gzip", "-3", "--", str(path)], check=True)
+                path = path.with_suffix(".log.gz")
+            retained.append((end, path, marker))
+        except Exception as exc:
+            if marker.exists():
+                print(marker, exc, file=sys.stderr)
+                failed = True
+
+    total = sum(p.stat().st_size for p in LOCAL.iterdir()
+                if not p.is_symlink() and p.is_file() and p.name.endswith((".log", ".log.gz")))
+    for _, path, marker in sorted(retained):
+        if total <= LOCAL_LIMIT:
+            break
+        size = path.stat().st_size
+        path.unlink()
+        marker.unlink()
+        total -= size
+    if total > LOCAL_LIMIT:
+        print("Local observation logs exceed quota, unconfirmed logs retained", file=sys.stderr)
+        failed = True
+    return int(failed)
+
+
 def fetch(host, address, item):
     obs, run = item["obs"], item["run"]
     if not valid_obs(obs) or not RUN.fullmatch(run):
@@ -97,7 +185,6 @@ def fetch(host, address, item):
     recorder = address is None
     if item["mode"] not in (("recorder",) if recorder else ("0", "1", "2")):
         raise ValueError("Invalid observation mode")
-    unit = "spectral-line-recorder.service" if recorder else "spectral-line.service"
     directory = DATA / obs / "logs"
     if (DATA / obs).is_symlink() or directory.is_symlink():
         raise ValueError("Refusing symlinked observation or log directory")
@@ -115,16 +202,7 @@ def fetch(host, address, item):
     if alternate.exists() or (path.exists() and not has_run(path, run)):
         path = alternate
     if not path.exists():
-        with atomic(path) as out:
-            out.write("--- {} invocation={} ---\n".format(unit, run))
-            out.flush()
-            command(address, ["journalctl", "-q", "--no-pager", "-o", "short-iso-precise",
-                              "_SYSTEMD_UNIT=" + unit, "_SYSTEMD_INVOCATION_ID=" + run],
-                    stdout=out, timeout=600)
-            out.seek(0)
-            if not any("Observation_ID = " + obs + " (spectrum obs_id=" in line
-                       for line in out):
-                raise ValueError("Missing journal marker for " + obs)
+        snapshot(item, path, address)
     if not has_run(path, run):
         raise ValueError("Conflicting log file")
     return dict(item, host=host, file=path.name)
@@ -133,7 +211,7 @@ def fetch(host, address, item):
 def has_run(path, run):
     if path.is_symlink():
         raise ValueError("Refusing symlinked log")
-    with path.open("rb") as source:
+    with (gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")) as source:
         return source.readline(256).endswith((" invocation=" + run + " ---\n").encode())
 
 
@@ -246,18 +324,28 @@ def collect():
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["start", "stop", "pending", "ack", "collect"])
+    parser.add_argument("action", choices=["start", "stop", "pending", "ack", "collect", "maintain", "read"])
     parser.add_argument("value", nargs="?")
     args = parser.parse_args()
     if args.action in ("start", "stop"):
         mark(args.action, args.value)
     elif args.action == "pending":
         for path in sorted(STATE.glob("*.pending")):
-            print(json.dumps(json.loads(path.read_text())))
-    elif args.action == "ack":
-        if not RUN.fullmatch(args.value):
+            item = json.loads(path.read_text())
+            item["snapshot_ready"] = local_path(item).is_file()
+            print(json.dumps(item))
+    elif args.action == "maintain":
+        return maintain()
+    elif args.action in ("read", "ack"):
+        if not RUN.fullmatch(args.value or ""):
             raise ValueError("Invalid invocation ID")
-        (STATE / (args.value + ".pending")).unlink()
+        marker = STATE / (args.value + ".pending")
+        if args.action == "ack":
+            marker.replace(marker.with_suffix(".archived"))
+        else:
+            with local_path(json.loads(marker.read_text())).open("rb") as src:
+                src.readline()
+                shutil.copyfileobj(src, sys.stdout.buffer, 1024 * 1024)
     else:
         return collect()
 
