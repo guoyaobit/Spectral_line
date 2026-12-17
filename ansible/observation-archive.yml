@@ -1,0 +1,86 @@
+---
+- name: Install observation marker hooks and STORAGE journal collector
+  hosts: spectral_line_servers:store_node:spectral_line_storage_servers
+  become: true
+  gather_facts: false
+  tags: [observation_archive]
+  vars:
+    is_receiver: "{{ 'spectral_line_servers' in group_names }}"
+    archive_unit: "{{ 'spectral-line' if is_receiver | bool else 'spectral-line-recorder' }}"
+    archive_role: "{{ 'receiver' if is_receiver | bool else 'recorder' }}"
+  tasks:
+    - name: Install archive dependencies
+      apt:
+        name: [python3, python3-yaml, openssh-client]
+        state: present
+
+    - name: Create private observation state and hook directories
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /var/lib/spectral-line-archive, mode: "0700"}
+        - {path: /usr/local/lib/spectral-line, mode: "0755"}
+        - {path: "/etc/systemd/system/{{ archive_unit }}.service.d", mode: "0755"}
+
+    - name: Install the observation archive helper
+      copy:
+        src: "{{ playbook_dir }}/../scripts/observation_archive.py"
+        dest: /usr/local/lib/spectral-line/observation_archive.py
+        mode: "0644"
+
+    - name: Record service lifecycle locally without making network calls
+      copy:
+        dest: "/etc/systemd/system/{{ archive_unit }}.service.d/50-observation-archive.conf"
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStartPre=-/usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py start {{ archive_role }}
+          ExecStopPost=-/usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py stop {{ archive_role }}
+
+    - name: Configure collection on STORAGE
+      when: not (is_receiver | bool)
+      block:
+        - name: Resolve data network addresses from GPU identifiers
+          set_fact:
+            archive_nodes: "{{ archive_nodes | default({}) | combine({('GPU' ~ gpu_id): data_ip}) }}"
+          vars:
+            gpu_id: "{{ hostvars[item].spectral_line_server_id | default(item | regex_search('[0-9]+$')) }}"
+            data_ip: "{{ hostvars[item].spectral_line_archive_ip | default('192.168.101.' ~ (20 + gpu_id | int)) }}"
+          loop: "{{ groups['spectral_line_servers'] }}"
+
+        - name: Require unique GPU identifiers and addresses
+          assert:
+            that:
+              - archive_nodes | length == groups['spectral_line_servers'] | length
+              - archive_nodes.keys() | select('match', '^GPU[0-7]$') | list | length == archive_nodes | length
+              - archive_nodes.values() | list | unique | length == archive_nodes | length
+
+        - name: Install collector inventory
+          copy:
+            dest: /etc/spectral-line-archive.json
+            content: "{{ archive_nodes | to_nice_json }}"
+            mode: "0600"
+
+        - name: Install collector units
+          copy:
+            src: "{{ playbook_dir }}/../systemd/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            mode: "0644"
+          loop:
+            - spectral-line-log-collector.service
+            - spectral-line-log-collector.timer
+
+    - name: Reload unit definitions without restarting observation services
+      systemd:
+        daemon_reload: true
+
+    - name: Start the collection timer on STORAGE
+      systemd:
+        name: spectral-line-log-collector.timer
+        enabled: true
+        state: started
+      when: not (is_receiver | bool)

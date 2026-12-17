@@ -338,6 +338,51 @@ DPDK port 1 maps them to subbands 4–7. The `subbands[].port` values
 `Storage_node_ip` and are unrelated to this fixed input mapping despite using
 the same numbers.
 
+## Automatic observation archives on STORAGE
+
+Full deployment installs the archive hooks and timer. To add only archiving
+to an installed cluster between observations, run from the project root:
+
+```sh
+ansible-playbook -i ansible/inventory.yml ansible/observation-archive.yml
+```
+
+This reloads systemd definitions and starts the timer on STORAGE. It does
+not restart the receiver or Recorder. Hooks apply to subsequent service runs.
+The compute-only code update path skips this installation.
+
+* Set a unique explicit `Observation_ID` on all participants before starting.
+  The start hook snapshots the ID and mode from the service working directory.
+  The stop hook creates a local marker under `/var/lib/spectral-line-archive`.
+  Neither hook contacts the network. Manual launches and power loss before
+  the stop hook runs do not produce a pending marker.
+* STORAGE needs a writable `/data` and existing root SSH keys and verified host
+  keys for each GPU data address. Defaults are `192.168.101.20` through
+  `192.168.101.25` for GPU0–5. Override `spectral_line_archive_ip` per GPU
+  in inventory. The playbook does not configure SSH credentials or networking.
+* STORAGE polls in parallel 10 seconds after each collection finishes.
+  It matches each journal by service and invocation, verifies the startup ID,
+  and publishes completed files by atomic rename. Failed exports stay pending
+  for retry. Journals must retain the startup marker until export succeeds.
+  The original journals remain on each host.
+* Read `/data/<Observation_ID>/logs/` as root on STORAGE. It contains
+  `GPU*.log`, Recorder's `STORAGE.log` when applicable, `errors.log` (including
+  warnings), `summary.txt` and `summary.json`. Additional runs on the same host
+  use `<host>.<invocation>.log`. The independent monitor is excluded.
+* The expected set is the deployed `spectral_line_servers` group plus Recorder
+  for modes 1 and 2. Use an inventory matching the participating receivers.
+  A subset scan can remain `INCOMPLETE`. Missing statistics, overwritten logs
+  or conflicting modes also cause this status. Later arrivals refresh the
+  summary. `OK`, `WARNING` and `ERROR` describe recorded evidence only.
+
+Inspect or trigger a retry on STORAGE:
+
+```sh
+systemctl status spectral-line-log-collector.timer
+sudo journalctl -u spectral-line-log-collector.service -n 50 --no-pager
+sudo systemctl start spectral-line-log-collector.service
+```
+
 ## Query logs by Observation_ID
 
 Run on the controller from the receiver repository root. Replace the example

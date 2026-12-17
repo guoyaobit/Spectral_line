@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for completed observations
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

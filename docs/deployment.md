@@ -538,6 +538,15 @@ its stream receives a valid packet; a subband with no input does not produce a
 misleading empty monitor file. Files left by an earlier receiver process are
 removed during the next receiver initialization.
 
+## Automatic observation logs
+
+Full Ansible deployment adds local receiver and Recorder lifecycle hooks.
+STORAGE collects completed service journals over SSH into
+`/data/<Observation_ID>/logs/`. Set an explicit unique ID and verify that
+STORAGE can connect to each GPU data address before observing. Baseband
+scans do not require Recorder. See the [archive installation and retry
+instructions](../ansible/README.md#automatic-observation-archives-on-storage).
+
 ## Install the monitor as a systemd service
 
 The monitor runs continuously with no command-line configuration. The supplied

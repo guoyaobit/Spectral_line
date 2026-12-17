@@ -488,6 +488,9 @@
         - plot_continuum_time.py
       changed_when: false
 
+- import_playbook: observation-archive.yml
+  when: not (spectral_line_update_only | default(false) | bool)
+
 - name: Remove the controller source archive
   hosts: localhost
   gather_facts: false

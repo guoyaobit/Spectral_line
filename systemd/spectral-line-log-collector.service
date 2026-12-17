@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect completed spectral line observation journals
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/spectral-line/observation_archive.py collect
+UMask=0077
