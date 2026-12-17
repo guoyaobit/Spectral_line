@@ -434,6 +434,11 @@ When launched manually, the receiver writes its logs to the terminal.
 
 ### Log storage and rotation
 
+For a single scan across the cluster, run
+`bash ansible/observation-logs.sh 20261216174000 --summary` on the controller.
+See [query logs by Observation_ID](../ansible/README.md#query-logs-by-observation_id)
+for filtering and export options.
+
 Ansible configures the persistent system journal and separate text archives.
 Use the existing journal commands for live output. Each file appears after
 rsyslog receives a matching new entry.

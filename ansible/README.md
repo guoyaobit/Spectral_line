@@ -338,6 +338,41 @@ DPDK port 1 maps them to subbands 4–7. The `subbands[].port` values
 `Storage_node_ip` and are unrelated to this fixed input mapping despite using
 the same numbers.
 
+## Query logs by Observation_ID
+
+Run on the controller from the receiver repository root. Replace the example
+ID with the exact `Observation_ID` configured for the scan.
+
+```sh
+bash ansible/observation-logs.sh 20261216174000 --summary
+bash ansible/observation-logs.sh 20261216174000 --error
+bash ansible/observation-logs.sh 20261216174000
+bash ansible/observation-logs.sh 20261216174000 --save
+```
+
+| Option | Output |
+|---|---|
+| `--summary` | VDIF statistics, older stream summaries, file close reports, overwritten log counts and errors |
+| `--error` | Application warnings, errors and critical messages |
+| No option | All available service messages grouped by host and invocation |
+| `--save` | Full logs in `logs/<Observation_ID>/<inventory-host>.log` and `summary.txt` in the same directory |
+
+The script uses `ansible/inventory.yml` and up to ten parallel hosts. Override
+with `SPECTRAL_LINE_INVENTORY` and `SPECTRAL_LINE_FORKS`. The controller and
+remote hosts need temporary space for the selected logs. Exports never
+overwrite an existing observation directory.
+
+The query matches the startup marker in the journal of `spectral-line.service`
+or `spectral-line-recorder.service` and reads the corresponding
+`_SYSTEMD_INVOCATION_ID`. Repeated starts appear separately. During a scan
+the results are a snapshot. Final counters normally appear after shutdown.
+A missing summary does not establish whether a scan succeeded.
+
+Manual runs without an ID, expired startup records, and the independent
+monitor service cannot be matched by this method. If a host is unreachable
+or lacks a matching invocation, the command reports the failure on stderr,
+keeps results from responding hosts and exits with a nonzero status.
+
 ## Coordinated start and stop
 
 `service-control.sh` controls only the compute receivers. For spectral-line

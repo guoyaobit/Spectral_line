@@ -22,6 +22,7 @@
           - --exclude=.venv
           - --exclude=ansible/inventory.yml
           - --exclude=ansible/deployment-summary.md
+          - --exclude=./logs
           - --exclude=Spectral_Line_Recorder
           - --exclude=__pycache__
           - --exclude=*.log

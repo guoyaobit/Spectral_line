@@ -1,0 +1,93 @@
+---
+- name: Read observation logs without changing the running services
+  hosts: spectral_line_servers:store_node:spectral_line_storage_servers
+  gather_facts: false
+  strategy: free
+  vars:
+    obs: "{{ lookup('env', 'SL_LOG_ID') }}"
+    output_dir: "{{ lookup('env', 'SL_LOG_DIR') }}"
+    query_mode: "{{ lookup('env', 'SL_LOG_MODE') }}"
+    unit: "{{ 'spectral-line.service' if 'spectral_line_servers' in group_names else 'spectral-line-recorder.service' }}"
+  tasks:
+    - name: Validate query and host file name
+      assert:
+        that:
+          - obs is match('^[a-zA-Z0-9_.-]{1,64}$')
+          - obs not in ['.', '..']
+          - inventory_hostname is match('^[a-zA-Z0-9_.-]+$')
+          - output_dir | length > 0
+          - query_mode in ['all', 'summary', 'error', 'save']
+
+    - name: Find service runs with an exact observation marker
+      become: true
+      command:
+        argv:
+          - journalctl
+          - --no-pager
+          - --quiet
+          - --output=json
+          - --output-fields=_SYSTEMD_INVOCATION_ID,MESSAGE
+          - "--grep=Observation_ID = {{ obs | regex_escape }} [(]spectrum obs_id="
+          - "_SYSTEMD_UNIT={{ unit }}"
+      register: markers
+      changed_when: false
+      failed_when: markers.rc != 0 and not (markers.rc == 1 and not markers.stderr and not markers.stdout)
+
+    - name: Collect distinct invocation IDs
+      set_fact:
+        runs: "{{ markers.stdout_lines | map('from_json') | selectattr('_SYSTEMD_INVOCATION_ID', 'defined') | map(attribute='_SYSTEMD_INVOCATION_ID') | select('match', '^[0-9a-f]{32}$') | unique | list }}"
+
+    - name: Require a retained observation marker and systemd invocation ID
+      assert:
+        that: runs | length > 0
+        fail_msg: "No matching journal invocation for {{ obs }} on {{ inventory_hostname }} ({{ unit }})"
+
+    - name: Identify the SSH account for streaming the export
+      command: id -u
+      register: login_uid
+      changed_when: false
+
+    - name: Allocate a private temporary journal export
+      become: true
+      tempfile:
+        state: file
+        suffix: .observation
+      register: export_file
+
+    - block:
+        - name: Extract each service run in chronological order
+          become: true
+          shell: |
+            set -eo pipefail
+            for run in {{ runs | join(' ') }}; do
+              echo "--- {{ unit }} invocation=$run ---"
+              journalctl --quiet --no-pager -o short-iso-precise "_SYSTEMD_UNIT={{ unit }}" "_SYSTEMD_INVOCATION_ID=$run" |
+              awk -v mode={{ query_mode | quote }} '
+                mode == "error" && !/\[(warning|error|critical)\]/ {next}
+                mode == "summary" && !/VDIF RX Statistics|Stream +Received|\] +(Total|[0-9]+) +[0-9]+ +[0-9]+ +([0-9.]+|N\/A) +[0-9]+ +[0-9]+|Stream [0-9]+ summary |entries overwritten|Done\. +Wrote|\[(error|critical)\]/ {next}
+                {print; count++}
+                END {if (!count) print "(no matching entries)"}'
+            done > {{ export_file.path | quote }}
+          args:
+            executable: /bin/bash
+          changed_when: false
+
+        # A privileged fetch uses slurp and can exhaust memory on long scans.
+        - name: Restrict the export to the SSH account
+          become: true
+          file:
+            path: "{{ export_file.path }}"
+            owner: "{{ login_uid.stdout }}"
+            mode: "0600"
+
+        - name: Download the host log
+          fetch:
+            src: "{{ export_file.path }}"
+            dest: "{{ output_dir }}/{{ inventory_hostname }}.log"
+            flat: true
+      always:
+        - name: Remove the remote export
+          become: true
+          file:
+            path: "{{ export_file.path }}"
+            state: absent
