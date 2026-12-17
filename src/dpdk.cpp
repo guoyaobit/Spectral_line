@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <rte_common.h>
+#include <rte_cycles.h>
 #include <rte_eal.h>
 #include <rte_ether.h>
 #include <rte_ethdev.h>
@@ -243,6 +244,107 @@ static int recv2mem(void *args) {
   uint64_t unaligned = 0;
   uint64_t late_or_duplicate_packets = 0;
   uint64_t queue_full_events = 0;
+  // Local to this RX worker. Only format details on onset and at window end.
+  struct Events {
+    uint64_t count = 0, first = 0, last = 0;
+    void add(uint64_t id) {
+      if (count++ == 0) first = id;
+      last = id;
+    }
+  };
+  struct Window {
+    Events gaps, late, full;
+    uint64_t dropped_received = 0;
+    uint64_t missing = 0, max_gap = 0;
+  } window;
+  struct Gap {
+    uint64_t first, last;
+  };
+  // Reserve a full two seconds at the nominal input rate, plus one RX burst.
+  constexpr size_t gap_capacity = 2 * VDIF::FRAMES_PER_SECOND + BURST_SIZE;
+  std::vector<Gap> positions;
+  positions.reserve(gap_capacity);
+  uint64_t window_id = 1, emitted = 0;
+  const auto write_ranges = [&](std::vector<Gap> &ranges, uint64_t &offset,
+                                const char *kind) {
+    // Bound each log message even when every gap crosses a second boundary.
+    constexpr size_t per_line = 64;
+    for (size_t i = 0; i < ranges.size(); i += per_line) {
+      const size_t end = std::min(i + per_line, ranges.size());
+      std::ostringstream line;
+      const auto stamp = [&](uint64_t id) {
+        line << id / VDIF::FRAMES_PER_SECOND << ':' << id % VDIF::FRAMES_PER_SECOND;
+      };
+      for (size_t j = i; j < end; ++j) {
+        if (j != i) line << ' ';
+        stamp(ranges[j].first);
+        if (ranges[j].last != ranges[j].first) {
+          line << "..";
+          stamp(ranges[j].last);
+        }
+      }
+      cfg.logger_->warn("Stream {} window={} {} #{}-{} lost={}", stream_id,
+                        window_id, kind, offset + i + 1, offset + end, line.str());
+    }
+    offset += ranges.size();
+    ranges.clear();
+  };
+  // Consecutive rejected batches share one inclusive VDIF range.
+  std::vector<Gap> drops;
+  drops.reserve(4096);
+  uint64_t drop_ranges = 0;
+  const uint64_t interval = 2 * rte_get_timer_hz();
+  uint64_t started = 0, previous_expected = 0;
+  bool reporting = false;
+  const auto record = [&](Events &events, uint64_t id) {
+    events.add(id);
+    if (reporting) return false;
+    reporting = true;
+    started = rte_get_timer_cycles();
+    return true;
+  };
+  const auto report = [&](bool stopping) {
+    const auto now = rte_get_timer_cycles();
+    if (!stopping && now - started < interval) return;
+    if (!window.gaps.count && !window.late.count && !window.full.count) {
+      // Silence alone does not demonstrate recovery.
+      if (!stopping && expected_pkt_id != previous_expected) {
+        cfg.logger_->info("Stream {} recovered", stream_id);
+        reporting = false;
+      }
+    } else {
+      std::ostringstream out;
+      const auto stamp = [&](uint64_t id) {
+        out << id / VDIF::FRAMES_PER_SECOND << ':' << id % VDIF::FRAMES_PER_SECOND;
+      };
+      const auto append = [&](const char *name, const Events &events) {
+        if (!events.count) return;
+        out << ' ' << name << '=' << events.count << '@';
+        stamp(events.first);
+        if (events.count > 1) {
+          out << "..";
+          stamp(events.last);
+        }
+      };
+      if (window.gaps.count)
+        out << " gaps=" << window.gaps.count << " missing=" << window.missing
+            << " max_gap=" << window.max_gap;
+      append("late/duplicate", window.late);
+      if (window.full.count)
+        out << " queue_full=" << window.full.count
+            << " dropped_received=" << window.dropped_received;
+      cfg.logger_->warn("Stream {} {} window={}{}", stream_id,
+                        stopping ? "final" : "2s", window_id, out.str());
+      write_ranges(positions, emitted, "gaps");
+      write_ranges(drops, drop_ranges, "queue_drop_ranges");
+      drop_ranges = 0;
+      ++window_id;
+      emitted = 0;
+      window = {};
+    }
+    previous_expected = expected_pkt_id;
+    started = now;
+  };
   const uint32_t batchsize = pool[0]->count;
   VDIF last_header_template;
   bool have_header_template = false;
@@ -297,6 +399,7 @@ static int recv2mem(void *args) {
      */
     const uint16_t nb_rx = rte_eth_rx_burst(port, queue_id, bufs, BURST_SIZE);
 
+    if (unlikely(reporting)) report(false);
     if (unlikely(nb_rx == 0))
       continue;
     unsigned int nb_free = 0;
@@ -430,22 +533,30 @@ static int recv2mem(void *args) {
         if (unlikely(recv_packet_id > expected_pkt_id)) {
           const uint64_t gap = recv_packet_id - expected_pkt_id;
           total_lost_packets += gap;
-          cfg.logger_->warn(
-              "Stream {} gap={} expected={}:{} recv={}:{}",
-              stream_id, gap,
-              expected_pkt_id / VDIF::FRAMES_PER_SECOND,
-              expected_pkt_id % VDIF::FRAMES_PER_SECOND,
-              metadata.seconds_from_epoch, metadata.frame_number);
+          window.missing += gap;
+          window.max_gap = std::max(window.max_gap, gap);
+          // Drain early on faster-than-real-time replay without dropping ranges.
+          if (unlikely(positions.size() == gap_capacity)) write_ranges(positions, emitted, "gaps");
+          positions.push_back({expected_pkt_id, recv_packet_id - 1});
+          if (record(window.gaps, expected_pkt_id)) {
+            cfg.logger_->warn(
+                "Stream {} gap={} expected={}:{} recv={}:{}",
+                stream_id, gap, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
+                expected_pkt_id % VDIF::FRAMES_PER_SECOND,
+                metadata.seconds_from_epoch, metadata.frame_number);
+          }
           expected_pkt_id = recv_packet_id + 1;
         } else if (likely(recv_packet_id == expected_pkt_id)) {
           expected_pkt_id++;
         } else {
           ++late_or_duplicate_packets;
-          cfg.logger_->warn(
-              "Stream {} late/duplicate expected={}:{} recv={}:{}",
-              stream_id, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
-              expected_pkt_id % VDIF::FRAMES_PER_SECOND,
-              metadata.seconds_from_epoch, metadata.frame_number);
+          if (record(window.late, recv_packet_id)) {
+            cfg.logger_->warn(
+                "Stream {} late/duplicate expected={}:{} recv={}:{}",
+                stream_id, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
+                expected_pkt_id % VDIF::FRAMES_PER_SECOND,
+                metadata.seconds_from_epoch, metadata.frame_number);
+          }
           free_bufs[nb_free++] = mbuf;
           continue;
         }
@@ -469,13 +580,23 @@ static int recv2mem(void *args) {
           batch = pool[pool_idx];
           finalize_batch(batch);
 
-          if (unlikely(!queue.try_enqueue(batch))) {
+          const bool queued = queue.try_enqueue(batch);
+          if (unlikely(!queued)) {
             ++queue_full_events;
-            cfg.logger_->warn(
-                "Pktdata queue {} full event {}; applying backpressure",
-                stream_id, queue_full_events);
-            while (!queue.wait_enqueue_timed(batch, 10000)) {
-              if (stop_requested.load(std::memory_order_relaxed)) break;
+            const uint64_t first = prebatchid * batchsize;
+            const uint64_t last = first + batchsize - 1;
+            window.dropped_received += batch->received_count;
+            if (!drops.empty() && drops.back().last + 1 == first) {
+              drops.back().last = last;
+            } else {
+              if (drops.size() == drops.capacity())
+                write_ranges(drops, drop_ranges, "queue_drop_ranges");
+              drops.push_back({first, last});
+            }
+            if (record(window.full, first)) {
+              cfg.logger_->warn("Stream {} queue_full dropping batch={}:{}",
+                                stream_id, first / VDIF::FRAMES_PER_SECOND,
+                                first % VDIF::FRAMES_PER_SECOND);
             }
           }
 
@@ -487,12 +608,9 @@ static int recv2mem(void *args) {
           }
           prebatchid++;
 
-          /*
-           * Reuse the next batch in the pool.
-           */
-          pool_idx++;
-
-          if (pool_idx >= pool.size())
+          // Only publication transfers ownership. On rejection reuse the RX
+          // slot, never a queued slot or one still held by the consumer.
+          if (queued && ++pool_idx == pool.size())
             pool_idx = 0;
 
           batch = pool[pool_idx];
@@ -564,6 +682,7 @@ static int recv2mem(void *args) {
   }
 
 stopped:
+  if (reporting) report(true);
   // Publish once per stream. Main reads only after the DPDK workers join.
   stream_cfg.rx_stats = {total_pkts, total_lost_packets, late_or_duplicate_packets,
                          queue_full_events, unaligned};

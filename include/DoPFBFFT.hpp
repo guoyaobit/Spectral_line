@@ -526,6 +526,11 @@ public:
                              m_subband_id, queued, m_input_queue_high_checks);
       }
     }
+    // Both queues can reject the same batch. Matching polarizations alone
+    // cannot detect this discontinuity in the PFB and integration history.
+    if (m_next_batch_id != 0 && readblockA->batch_id != m_next_batch_id)
+      alignment_gap = true;
+    m_next_batch_id = readblockA->batch_id + 1;
     m_input_packet_id = readblockA->batch_id * readblockA->count;
     const bool input_valid =
         !alignment_gap &&
@@ -894,6 +899,7 @@ private:
   SubbandConfig *m_config;
   uint64_t m_timestamp_ns = 0;
   uint64_t m_input_packet_id = 0;
+  uint64_t m_next_batch_id = 0;
   uint64_t m_acc_on_first_packet_id = 0;
   uint64_t m_acc_off_first_packet_id = 0;
   NoiseState m_noise_state = NoiseState::OFF;

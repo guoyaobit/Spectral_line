@@ -451,11 +451,49 @@ rsyslog receives a matching new entry.
 
 Receiver warnings use VDIF `seconds:frame` for both `expected` and `recv`.
 For example, `Stream 2 gap=2 expected=173439:47227 recv=173439:47229`
-indicates a two-frame sequence gap. At shutdown, `VDIF RX Statistics` lists
+indicates a two-frame sequence gap. Each stream logs the first anomaly immediately,
+then summarizes nonempty 2-second intervals using the receiver clock. The first
+event is included in the counts. For example:
+
+```text
+Stream 2 2s window=7 gaps=3 missing=8 max_gap=5 late/duplicate=1@173440:12
+Stream 2 window=7 gaps #1-3 lost=173439:47227..173439:47228 173439:62499 173440:10..173440:14
+```
+
+Each stream numbers nonempty windows from 1 per run. Match the host, process,
+stream and window to find all detail lines. Each line lists up to 64 gaps in
+detection order. A single position denotes one missing frame. Both endpoints
+of a range are included. The numbered entries should cover 1 through `gaps`.
+During faster-than-real-time replay a full buffer emits details early with
+the same window number. `missing` counts frames and `max_gap` is the longest gap.
+For late/duplicate events, `count@first..last` identifies the first and last
+received frames in detection order.
+
+When the RX data queue is full, the producer drops the newly completed
+batch and resumes polling without waiting for space. Older queued batches
+remain intact. This limits RX stalls but cannot guarantee lossless capture.
+
+```text
+Stream 2 2s window=8 queue_full=2 dropped_received=32
+Stream 2 window=8 queue_drop_ranges #1-1 lost=173439:47232..173439:47263
+```
+
+`queue_full` counts rejected batches. `dropped_received` counts actual received
+frames in them, excluding missing frames. The ranges cover full batch spans,
+including any input gaps. Adjacent spans are merged. Do not add their lengths
+to `Lost`. Baseband output skips rejected batches, leaving VDIF time gaps.
+Spectral and continuum processing realign the polarizations and invalidate
+PFB history and partial integrations at discontinuities, including simultaneous
+drops on both inputs. Realignment can discard additional unpaired data.
+
+A clean interval with advancing frames triggers `recovered`. Shutdown
+flushes pending counts as `final`.
+
+At shutdown, `VDIF RX Statistics` lists
 enabled streams in order and a combined `Total` row. `Received` counts packets
 matching the expected length and UDP port. `Lost` counts forward sequence gaps
 in frames. Late arrivals do not reverse these gaps. `Late/Dup` counts discarded
-late or duplicate packets and `QFull` counts full-queue events.
+late or duplicate packets and `QFull` counts batches dropped at the RX queue.
 
 `Loss(%)` is 100 times missing frames divided by the tracked frame span
 (accepted frames plus missing frames). The span excludes packets discarded
