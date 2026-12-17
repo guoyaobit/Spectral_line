@@ -372,8 +372,12 @@ The compute-only code update path skips this installation.
   warnings), `summary.txt` and `summary.json`. Additional runs on the same host
   use `<host>.<invocation>.log`. The independent monitor is excluded.
 * The expected set is the deployed `spectral_line_servers` group plus Recorder
-  for modes 1 and 2. Use an inventory matching the participating receivers.
-  A subset scan can remain `INCOMPLETE`. Missing statistics, overwritten logs
+  for active receivers in modes 1 and 2. Start every listed receiver, setting
+  all slots to `enable: false` on idle hosts. A successful explicit skip is
+  reported as `SKIPPED` in the text summary and `skipped: true` in each
+  corresponding JSON run. If all receivers skip, the overall status is
+  `SKIPPED` and Recorder output is not required. Missing hosts are still
+  `INCOMPLETE`. Missing statistics on active hosts, overwritten logs
   or conflicting modes also cause this status. Later arrivals refresh the
   summary. `OK`, `WARNING` and `ERROR` describe recorded evidence only.
 

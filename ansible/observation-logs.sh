@@ -50,7 +50,7 @@ for file in "${files[@]}"; do
     cp "$file" "$dest/"
     {
       echo "===== $name ====="
-      grep -E '^--- |VDIF RX Statistics|Stream +Received|\] +(Total|[0-9]+) +[0-9]+ +[0-9]+ +([0-9.]+|N/A) +[0-9]+ +[0-9]+|Stream [0-9]+ summary |entries overwritten|Done\. +Wrote|\[(error|critical)\]' "$file" || true
+      grep -E '^--- |SKIPPED: no subbands enabled|VDIF RX Statistics|Stream +Received|\] +(Total|[0-9]+) +[0-9]+ +[0-9]+ +([0-9.]+|N/A) +[0-9]+ +[0-9]+|Stream [0-9]+ summary |entries overwritten|Done\. +Wrote|\[(error|critical)\]' "$file" || true
     } >> "$dest/summary.txt"
   else
     echo "===== $name ====="

@@ -112,6 +112,11 @@ int main() {
     if (!cfg.initFromYaml("config.yaml")) {
       return 1;
     }
+    if (cfg.skip_observation) {
+      cfg.logger_->info("SKIPPED: no subbands enabled");
+      spdlog::shutdown();
+      return 0;
+    }
     LocalSdfitsWriter::instance().configure(
         cfg.local_sdfits_enabled, cfg.local_sdfits_folder,
         cfg.local_sdfits_queue_bytes);

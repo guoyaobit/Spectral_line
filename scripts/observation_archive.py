@@ -223,12 +223,7 @@ def summarize(obs, entries, expected):
     runs = json.loads(target.read_text())["runs"] if target.exists() else {}
     for entry in entries:
         runs[entry["run"]] = entry
-    modes = {entry["mode"] for entry in runs.values()} - {"recorder"}
-    required = set(expected)
-    if modes != {"0"}:
-        required.add("STORAGE")
-    missing = sorted(required - {item["host"] for item in runs.values()})
-    incomplete = bool(missing) or len(modes) != 1
+    incomplete = False
     error = warning = False
     lines = []
     with atomic(directory / "errors.log") as errors:
@@ -238,12 +233,15 @@ def summarize(obs, entries, expected):
             error |= entry["result"] != "success"
             stats = dict(warnings=0, errors=0, files=0, rows=0)
             entry["stats"] = stats
+            skip_marker = False
             path = directory / entry["file"]
             if (not re.fullmatch(r"(GPU[0-7]|STORAGE)(\.[a-f0-9]{32})?\.log", entry["file"])
                     or not has_run(path, entry["run"])):
                 raise ValueError("Invalid archived log path")
             with path.open(encoding="utf-8", errors="replace") as source:
                 for line in source:
+                    if line.rstrip().endswith("[info] SKIPPED: no subbands enabled"):
+                        skip_marker = True
                     level = LEVEL.search(line)
                     if level:
                         errors.write(host + " " + line)
@@ -263,11 +261,32 @@ def summarize(obs, entries, expected):
                         incomplete = True
             warning |= stats["warnings"] > 0
             error |= stats["errors"] > 0
-            if host != "STORAGE" and "received" not in stats:
+            entry["skipped"] = (host != "STORAGE" and skip_marker and
+                                entry["result"] == "success" and not stats["errors"]
+                                and "received" not in stats)
+            if entry["skipped"]:
+                lines.append(host + " SKIPPED")
+            elif host != "STORAGE" and "received" not in stats:
                 incomplete = True
-            if host == "STORAGE" and not stats["files"]:
-                incomplete = True
-    status = "INCOMPLETE" if incomplete else "ERROR" if error else "WARNING" if warning else "OK"
+
+    # Only active receivers require a Recorder. Never infer a skip from silence.
+    modes = {r["mode"] for r in runs.values() if not r["skipped"] and r["mode"] != "recorder"}
+    required = set(expected)
+    if modes - {"0"}:
+        required.add("STORAGE")
+        if any(r["host"] == "STORAGE" and not r["stats"]["files"] for r in runs.values()):
+            incomplete = True
+    missing = sorted(required - {r["host"] for r in runs.values()})
+    if incomplete or missing or len(modes) > 1:
+        status = "INCOMPLETE"
+    elif error:
+        status = "ERROR"
+    elif not modes and any(r["skipped"] for r in runs.values()):
+        status = "SKIPPED"
+    elif not modes:
+        status = "INCOMPLETE"
+    else:
+        status = "WARNING" if warning else "OK"
     with atomic(directory / "summary.txt") as out:
         out.write("Observation_ID = {}\nStatus = {}\nMissing = {}\n".format(
             obs, status, ", ".join(missing) or "-"))

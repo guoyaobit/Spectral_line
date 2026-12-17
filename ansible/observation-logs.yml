@@ -64,7 +64,7 @@
               journalctl --quiet --no-pager -o short-iso-precise "_SYSTEMD_UNIT={{ unit }}" "_SYSTEMD_INVOCATION_ID=$run" |
               awk -v mode={{ query_mode | quote }} '
                 mode == "error" && !/\[(warning|error|critical)\]/ {next}
-                mode == "summary" && !/VDIF RX Statistics|Stream +Received|\] +(Total|[0-9]+) +[0-9]+ +[0-9]+ +([0-9.]+|N\/A) +[0-9]+ +[0-9]+|Stream [0-9]+ summary |entries overwritten|Done\. +Wrote|\[(error|critical)\]/ {next}
+                mode == "summary" && !/SKIPPED: no subbands enabled|VDIF RX Statistics|Stream +Received|\] +(Total|[0-9]+) +[0-9]+ +[0-9]+ +([0-9.]+|N\/A) +[0-9]+ +[0-9]+|Stream [0-9]+ summary |entries overwritten|Done\. +Wrote|\[(error|critical)\]/ {next}
                 {print; count++}
                 END {if (!count) print "(no matching entries)"}'
             done > {{ export_file.path | quote }}

@@ -361,6 +361,12 @@ rsync -a --partial /data1/<Observation_ID>/ \
 Ensure every enabled subband maps to an available GPU and that all configured
 spectrum windows lie within its subband.
 
+In all three modes, set every configured slot to `enable: false` to exclude a
+receiver from a coordinated scan. The receiver logs `SKIPPED: no subbands enabled`
+and exits with status 0 before creating data directories or starting acquisition.
+An inactive unit is expected on this host. Keep the observation ID consistent
+so its log can be archived. A missing or empty subband list is still an error.
+
 Before starting the receiver, verify the result path (substitute the configured
 address and interface if they differ):
 

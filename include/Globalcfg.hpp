@@ -156,6 +156,7 @@ public:
   uint32_t Observation_numeric_id = 0;
   uint8_t max_streams = 16;        // Maximum number of receive streams
   uint8_t enabled_streams = 0;     // Number of enabled receive streams
+  bool skip_observation = false;
   const int sampling_rate = 256e6; // samaping rate
   std::string Storage_node_ip;
   const int precision = 1 + 1;  // real 8bit ,image 8bit
@@ -274,6 +275,21 @@ public:
       }
       if (config["observation_mode"])
         observation_mode = parseObservationMode(config["observation_mode"]);
+      // A deliberately idle node needs no mode-specific resources or paths.
+      const auto slots = config["subbands"];
+      const size_t slot_count = max_streams / 2;
+      if (!slots || !slots.IsSequence())
+        throw std::runtime_error("Configuration is missing subbands");
+      if (slots.size() == 0 || slots.size() > slot_count)
+        throw std::runtime_error("Configure between 1 and 8 subband entries");
+      skip_observation = true;
+      for (const auto &slot : slots) {
+        if (slot["enable"].as<bool>())
+          skip_observation = false;
+      }
+      if (skip_observation)
+        return true;
+
       const bool spectral = observation_mode == ObservationMode::SPECTRAL;
       const bool baseband = observation_mode == ObservationMode::BASEBAND;
       if (spectral && config["local_sdfits"]) {
@@ -395,17 +411,10 @@ public:
           noise_source.validate();
       }
 
-      if (!config["subbands"] || !config["subbands"].IsSequence()) {
-        throw std::runtime_error("Configuration is missing subbands");
-      }
-      const size_t slot_count = max_streams / 2;
-      if (config["subbands"].size() == 0 ||
-          config["subbands"].size() > slot_count)
-        throw std::runtime_error("Configure between 1 and 8 subband entries");
       bool use_first_disk = false;
       bool use_second_disk = false;
       int subband_id = 0;
-      for (const auto &sbNode : config["subbands"]) {
+      for (const auto &sbNode : slots) {
         SubbandConfig *sb = new SubbandConfig();
         sb->subband_id = subband_id++;
         sb->enable = sbNode["enable"].as<bool>();
