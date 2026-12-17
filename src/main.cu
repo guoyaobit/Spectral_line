@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <future>
 #include <inttypes.h>
 #include <iomanip>
 #include <iostream>
@@ -107,6 +108,7 @@ int main() {
     return 1;
   }
   std::vector<std::thread> workers;
+  std::future<int> receiver;
   int status = 0;
   try {
     if (!cfg.initFromYaml("config.yaml")) {
@@ -123,20 +125,32 @@ int main() {
     remove_stale_monitor_files(cfg);
     init(workers);
     std::unique_lock<std::mutex> lock(cfg.init_mutex);
-    cfg.init_cv.wait(lock,
-                     [&cfg] { return cfg.ready_threads == cfg.total_threads; });
-    cfg.logger_->info("All subband threads are ready");
+    cfg.init_cv.wait(lock, [&cfg] {
+      return cfg.ready_threads == cfg.total_threads ||
+             cfg.baseband_failed.load(std::memory_order_relaxed);
+    });
     lock.unlock();
     if (!stop_requested.load(std::memory_order_relaxed)) {
-      std::thread receiver([&status] { status = dpdk(); });
-      receiver.join();
+      cfg.logger_->info("All subband threads are ready");
+      receiver = std::async(std::launch::async, dpdk);
+      // Watch from main, never the RX or disk writer threads. A completed
+      // receiver wakes wait_for immediately, including during SIGTERM.
+      if (cfg.observation_mode == ObservationMode::BASEBAND) {
+        while (receiver.wait_for(std::chrono::seconds(1)) == std::future_status::timeout &&
+               !stop_requested.load(std::memory_order_relaxed)) {
+          for (auto &disk : cfg.baseband_disks) disk.check();
+        }
+      }
+      status = receiver.get();
     }
   } catch (const std::exception &e) {
-    cfg.logger_->critical("Fatal initialization error: {}", e.what());
+    cfg.logger_->critical("Receiver stopped: {}", e.what());
     status = 1;
   }
   stop_requested.store(true, std::memory_order_relaxed);
+  if (receiver.valid()) receiver.wait();
   for (auto &worker : workers) worker.join();
+  if (cfg.baseband_failed.load(std::memory_order_relaxed)) status = 1;
   if (!LocalSdfitsWriter::instance().shutdown()) status = 1;
   if (cfg.observation_mode != ObservationMode::BASEBAND) {
     if (void *context = spectrum_zmq_context()) {

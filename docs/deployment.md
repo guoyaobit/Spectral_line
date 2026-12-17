@@ -326,11 +326,23 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   destination port. The Writer's `result_ports` list only declares the unique
   TCP ports on which it listens, and its order has no meaning.
 - `Baseband_Folder0`/`Baseband_Folder1`: writable high-throughput filesystems
-  used only in baseband mode. Active paths receive the same configured or
+  used only in baseband mode. Missing directories are created. A path sharing
+  the parent or root filesystem, a read-only mount, or two paths sharing one
+  filesystem trigger warnings. Recording can fill the system disk if a mount
+  is missing. Shared space uses the combined write rate. Check with
+  `findmnt -M /data` and `findmnt -M /data1`. The receiver never mounts disks.
+  Active paths receive the same configured or
   automatically generated observation subdirectory. Files from both
   directories can be merged into the same node folder on the storage server.
   Filenames include the input frequency range, global subband, beam,
   polarization, and part number, for example `384-640MHz_sb00_AX_0000.vdif`.
+  At startup and once per second the receiver checks available space per
+  active disk. The estimated rate per enabled slot is
+  `2 * 62500 * (32 + 8192 * Baseband_bits / 8)` bytes/s including VDIF headers.
+  Warnings repeat every minute at 300 seconds remaining and every ten seconds
+  at 60 seconds. At 10 seconds or less, or on storage failure, the node refuses
+  startup or stops recording with a nonzero exit. Other hosts keep running.
+  No files are deleted to free space. Estimates cannot predict concurrent writes.
 - `Baseband_bits`: `8`, `4`, or `2`. The program converts each FPGA
   offset-binary component to VDIF two's-complement coding. For 4-bit and 2-bit
   output it then retains the most-significant bits and packs respectively two

@@ -100,16 +100,25 @@ void subband_thread(int subband_id) {
 }
 void baseband_thread(int streamid) {
   auto &cfg = GlobalConfig::getInstance();
-  std::unique_ptr<baseband> baseband_obj = std::make_unique<baseband>(streamid);
-  {
-    std::lock_guard<std::mutex> lock(cfg.init_mutex);
-    ++cfg.ready_threads;
-    cfg.logger_->debug("BASEBAND {}: ready {}/{}", streamid, cfg.ready_threads,
-                       cfg.total_threads);
-  }
-  cfg.init_cv.notify_all();
-  while (!stop_requested.load(std::memory_order_relaxed)) {
-    baseband_obj->recoder();
+  try {
+    baseband writer(streamid);
+    {
+      std::lock_guard<std::mutex> lock(cfg.init_mutex);
+      ++cfg.ready_threads;
+      cfg.logger_->debug("BASEBAND {}: ready {}/{}", streamid, cfg.ready_threads,
+                         cfg.total_threads);
+    }
+    cfg.init_cv.notify_all();
+    while (!stop_requested.load(std::memory_order_relaxed))
+      writer.recoder();
+  } catch (const std::exception &e) {
+    cfg.logger_->error("Baseband stream {}: {}", streamid, e.what());
+    {
+      std::lock_guard<std::mutex> lock(cfg.init_mutex);
+      cfg.baseband_failed.store(true, std::memory_order_relaxed);
+      stop_requested.store(true, std::memory_order_relaxed);
+    }
+    cfg.init_cv.notify_all();
   }
 }
 size_t calc_pool_size() {

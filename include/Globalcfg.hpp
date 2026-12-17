@@ -6,6 +6,7 @@
 #include "spdlog/sinks/stdout_sinks.h"
 #include "spdlog/spdlog.h"
 #include <ObservationId.hpp>
+#include <BasebandDisk.hpp>
 #include <SpectrumSender.hpp>
 #include <atomic>
 #include <cmath>
@@ -169,8 +170,8 @@ public:
   ObservationMode observation_mode = ObservationMode::SPECTRAL;
   bool cal_mode = false;
   NoiseSourceConfig noise_source;
-  std::string Baseband_folder0;
-  std::string Baseband_folder1;
+  BasebandDisk baseband_disks[2];
+  std::atomic<bool> baseband_failed{false};
   int Baseband_bits = 8;
   bool subband_monitor = false; // Publish recent frames for monitoring
   bool local_sdfits_enabled = false;
@@ -411,8 +412,7 @@ public:
           noise_source.validate();
       }
 
-      bool use_first_disk = false;
-      bool use_second_disk = false;
+      uint64_t disk_streams[2]{};
       int subband_id = 0;
       for (const auto &sbNode : slots) {
         SubbandConfig *sb = new SubbandConfig();
@@ -461,10 +461,7 @@ public:
         }
 
         if (baseband) {
-          if (sb->subband_id < 4)
-            use_first_disk = true;
-          else
-            use_second_disk = true;
+          disk_streams[sb->subband_id / 4] += 2;
           subbands.push_back(sb);
           continue;
         }
@@ -564,8 +561,6 @@ public:
       }
 
       if (baseband) {
-        namespace fs = std::filesystem;
-
         const std::string observation_directory =
             Observation_ID.empty() ? automatic_observation_directory_id()
                                    : Observation_ID;
@@ -573,17 +568,18 @@ public:
           logger_->warn("Manual baseband observation directory: {}",
                         observation_directory);
 
-        auto prepare_folder = [&](const char *key, std::string &folder) {
-          if (!config[key] || !config[key].IsScalar() ||
-              config[key].as<std::string>().empty())
-            throw std::runtime_error(std::string("Configuration is missing ") + key);
-          folder = (fs::path(config[key].as<std::string>()) / observation_directory).string();
-          fs::create_directories(folder);
-        };
-        if (use_first_disk)
-          prepare_folder("Baseband_Folder0", Baseband_folder0);
-        if (use_second_disk)
-          prepare_folder("Baseband_Folder1", Baseband_folder1);
+        const uint64_t frame_bytes = VDIF::HEADER_SIZE + sizeof(Packet) * Baseband_bits / 8;
+        for (int i = 0; i < 2; ++i) {
+          if (!disk_streams[i]) continue;
+          const std::string key = "Baseband_Folder" + std::to_string(i);
+          if (!config[key] || !config[key].IsScalar() || config[key].as<std::string>().empty())
+            throw std::runtime_error("Configuration is missing " + key);
+          baseband_disks[i].prepare(config[key].as<std::string>(),
+              disk_streams[i] * VDIF::FRAMES_PER_SECOND * frame_bytes);
+        }
+        baseband_disks[0].account_for_shared_space(baseband_disks[1]);
+        for (auto &disk : baseband_disks) disk.check(true);
+        for (auto &disk : baseband_disks) disk.create_scan(observation_directory);
       }
     } catch (const std::exception &e) {
       logger_->error("Configuration parsing failed: {}", e.what());

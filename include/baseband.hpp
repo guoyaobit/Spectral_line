@@ -29,7 +29,7 @@ private:
     uint64_t max_file_size = DEFAULT_MAX_FILE_SIZE;
     uint64_t current_size = 0;
     uint32_t file_index = 0;
-    std::string m_folder;
+    const BasebandDisk *m_disk;
 
     static constexpr size_t FRAME_PAYLOAD = 8192;
     static constexpr size_t HEADER_SIZE = 32;
@@ -39,15 +39,7 @@ private:
     // create_file: returns 0 on success, -1 on error
     int create_file()
     {
-        std::filesystem::path folder(m_folder);
-        std::error_code ec;
-        std::filesystem::create_directories(folder, ec);
         auto &cfg = GlobalConfig::getInstance();
-        if (ec)
-        {
-            cfg.logger_->error("baseband: create_directories({}) failed: {}", folder.string(), ec.message());
-            return -1;
-        }
         char basename[256];
 
         const unsigned int current_file_index = file_index;
@@ -76,18 +68,20 @@ private:
             return -1;
         }
 
-        std::filesystem::path filepath = folder / basename;
-        const int new_fd =
-            ::open(filepath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const int new_fd = m_disk->open_volume(basename);
         if (new_fd < 0)
         {
-            cfg.logger_->error("baseband: open('{}') failed: {} (errno={})", filepath.string(), std::strerror(errno), errno);
+            cfg.logger_->error("baseband: open('{}') failed: {} (errno={})", m_disk->directory() + "/" + basename, std::strerror(errno), errno);
             return -1;
         }
 
-        if (fd >= 0)
-            ::close(fd);
+        const int previous = fd;
         fd = new_fd;
+        if (previous >= 0 && ::close(previous) != 0)
+        {
+            cfg.logger_->error("baseband: volume close failed: {}", std::strerror(errno));
+            return -1;
+        }
         current_size = 0;
         ++file_index;
         return 0;
@@ -174,9 +168,7 @@ public:
         {
             if (create_file() != 0)
             {
-                cfg.logger_->error(
-                    "baseband: create_file failed during rotation; "
-                    "continuing with the current file");
+                throw std::runtime_error("Cannot rotate baseband file");
             }
         }
         // configureBaseband() has already set each header's total frame length.
@@ -229,7 +221,8 @@ public:
             cfg.logger_->error("baseband: unsupported Baseband_bits {}", cfg.Baseband_bits);
             return;
         }
-        write_all_iov(static_cast<size_t>(frames_to_write) * 2);
+        if (!write_all_iov(static_cast<size_t>(frames_to_write) * 2))
+            throw std::runtime_error("Baseband write failed");
     }
 };
 
@@ -239,10 +232,7 @@ baseband::baseband(int stream_id): m_stream_id(stream_id)
     m_queue = &cfg.streams[m_stream_id].queue;
     m_subband_id = m_stream_id/2;
 
-    if (m_subband_id < 4)
-        m_folder = cfg.Baseband_folder0;
-    else
-        m_folder = cfg.Baseband_folder1;
+    m_disk = &cfg.baseband_disks[m_subband_id / 4];
     const long system_iov_max = ::sysconf(_SC_IOV_MAX);
     if (system_iov_max > 0)
         iov_max = static_cast<size_t>(system_iov_max);
@@ -257,5 +247,10 @@ baseband::baseband(int stream_id): m_stream_id(stream_id)
 
 baseband::~baseband()
 {
-    if (fd >= 0)close(fd);
+    if (fd >= 0 && ::close(fd) != 0)
+    {
+        auto &cfg = GlobalConfig::getInstance();
+        cfg.baseband_failed.store(true, std::memory_order_relaxed);
+        cfg.logger_->error("Baseband stream {} close failed: {}", m_stream_id, std::strerror(errno));
+    }
 }
