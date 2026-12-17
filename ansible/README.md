@@ -89,10 +89,24 @@ Full and code-update deployments stop, disable and mask the Avahi socket
 and service on compute nodes where installed. This disables Avahi discovery
 and `.local` name resolution through Avahi. Use fixed IPs or DNS for SSH.
 
-Both full and code-update deployments archive receiver logs to
-`/var/log/spectral-line/receiver.log` on compute nodes. Use
-`journalctl -u spectral-line.service` to view the journal. See
-[log retention and rotation](../docs/deployment.md#start-and-validate).
+### Log storage and rotation
+
+Full and code-update deployments apply the logging policy to compute nodes
+and STORAGE. The `recorder` and `storage` tags include it on STORAGE.
+The `storage_tools` tag leaves logging unchanged.
+
+To apply just the logging policy to both groups without rebuilding or
+stopping the observation services, run this command between scans.
+
+```sh
+ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags logging
+```
+
+The playbook restarts journald and rsyslog when their configurations change.
+The persistent journal policy affects all services on each host. Only project
+logs under `/var/log/spectral-line/` use the dedicated ten-minute timer.
+See [log retention and verification](../docs/deployment.md#log-storage-and-rotation).
+The logging tag does not install the Recorder binary or update its YAML settings.
 
 ### Storage node
 
@@ -112,6 +126,7 @@ append `-e spectral_line_recorder_source_dir=/absolute/path/to/Spectral_Line_Rec
 | Recorder only | `--tags recorder` |
 | Display tools only, without stopping Recorder | `--tags storage_tools` |
 | Compute nodes only | `--skip-tags storage` |
+| Logging on compute and storage hosts only | `--tags logging` |
 
 To update Recorder alone, run this command on the controller.
 

@@ -240,7 +240,7 @@ static int recv2mem(void *args) {
   uint64_t expected_pkt_id = 0;
   uint64_t total_lost_packets = 0;
   uint64_t total_pkts = 0;
-  uint64_t loss_events = 0;
+  uint64_t unaligned = 0;
   uint64_t late_or_duplicate_packets = 0;
   uint64_t queue_full_events = 0;
   const uint32_t batchsize = pool[0]->count;
@@ -414,6 +414,7 @@ static int recv2mem(void *args) {
        */
       if (expected_pkt_id == 0) {
         if (unlikely(pkt_idx_inbatch != 0)) {
+          ++unaligned;
           free_bufs[nb_free++] = mbuf;
           continue;
         }
@@ -429,26 +430,22 @@ static int recv2mem(void *args) {
         if (unlikely(recv_packet_id > expected_pkt_id)) {
           const uint64_t gap = recv_packet_id - expected_pkt_id;
           total_lost_packets += gap;
-          ++loss_events;
           cfg.logger_->warn(
-              "Stream {} packet loss: gap {}, total events {}, total lost {}, "
-              "total received {}, recv (seconds {}, frame {}), "
-              "expected (seconds {}, frame {})",
-              stream_id, gap, loss_events, total_lost_packets, total_pkts,
-              metadata.seconds_from_epoch, metadata.frame_number,
+              "Stream {} gap={} expected={}:{} recv={}:{}",
+              stream_id, gap,
               expected_pkt_id / VDIF::FRAMES_PER_SECOND,
-              expected_pkt_id % VDIF::FRAMES_PER_SECOND);
+              expected_pkt_id % VDIF::FRAMES_PER_SECOND,
+              metadata.seconds_from_epoch, metadata.frame_number);
           expected_pkt_id = recv_packet_id + 1;
         } else if (likely(recv_packet_id == expected_pkt_id)) {
           expected_pkt_id++;
         } else {
           ++late_or_duplicate_packets;
           cfg.logger_->warn(
-              "Stream {} discarded {} late/duplicate packet(s): "
-              "recv (seconds {}, frame {}), expected (seconds {}, frame {})",
-              stream_id, late_or_duplicate_packets, metadata.seconds_from_epoch,
-              metadata.frame_number, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
-              expected_pkt_id % VDIF::FRAMES_PER_SECOND);
+              "Stream {} late/duplicate expected={}:{} recv={}:{}",
+              stream_id, expected_pkt_id / VDIF::FRAMES_PER_SECOND,
+              expected_pkt_id % VDIF::FRAMES_PER_SECOND,
+              metadata.seconds_from_epoch, metadata.frame_number);
           free_bufs[nb_free++] = mbuf;
           continue;
         }
@@ -567,6 +564,9 @@ static int recv2mem(void *args) {
   }
 
 stopped:
+  // Publish once per stream. Main reads only after the DPDK workers join.
+  stream_cfg.rx_stats = {total_pkts, total_lost_packets, late_or_duplicate_packets,
+                         queue_full_events, unaligned};
   if (monitor_ptr) munmap(monitor_ptr, MONITOR_SIZE);
   if (monitor_fd >= 0) close(monitor_fd);
   return 0;

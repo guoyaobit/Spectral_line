@@ -1,0 +1,3 @@
+/systemd/*.logrotate text eol=lf
+/systemd/*.conf text eol=lf
+/systemd/spectral-line-logrotate.* text eol=lf

@@ -432,12 +432,57 @@ Before an observation, verify:
 
 When launched manually, the receiver writes its logs to the terminal.
 
-Full and code-update Ansible deployments archive new receiver logs to
-`/var/log/spectral-line/receiver.log` on compute nodes. The same messages
-remain available through `journalctl -u spectral-line.service`. The text
-archive is checked by logrotate, rotated daily or at the next check after
-exceeding 128 MiB, and compressed. It keeps up to 365 rotated files and
-removes rotated files older than 365 days.
+### Log storage and rotation
+
+Ansible configures the persistent system journal and separate text archives.
+Use the existing journal commands for live output. Each file appears after
+rsyslog receives a matching new entry.
+
+| Host | Journal command | File under `/var/log/spectral-line/` |
+|---|---|---|
+| Compute | `journalctl -u spectral-line.service -f` | `receiver.log` |
+| Compute | `journalctl -u spectral-line-monitor.service -f` | `monitor.log` |
+| STORAGE | `journalctl -u spectral-line-recorder.service -f` | `recorder.log` |
+
+Receiver warnings use VDIF `seconds:frame` for both `expected` and `recv`.
+For example, `Stream 2 gap=2 expected=173439:47227 recv=173439:47229`
+indicates a two-frame sequence gap. At shutdown, `VDIF RX Statistics` lists
+enabled streams in order and a combined `Total` row. `Received` counts packets
+matching the expected length and UDP port. `Lost` counts forward sequence gaps
+in frames. Late arrivals do not reverse these gaps. `Late/Dup` counts discarded
+late or duplicate packets and `QFull` counts full-queue events.
+
+`Loss(%)` is 100 times missing frames divided by the tracked frame span
+(accepted frames plus missing frames). The span excludes packets discarded
+before batch alignment and late or duplicate packets. The total uses combined
+counts. A stream without aligned data shows `N/A`. Such streams and those
+with gaps, late packets or queue pressure are logged as warnings.
+
+The journald drop-in applies host-wide. It sets a 64 GiB journal budget,
+a 10 GiB free-space target, up to 1024 files, 128 MiB per file, daily rotation
+and up to 365 days of retention. Space limits can shorten retention.
+
+Text archives use a separate disk budget. The project timer runs logrotate
+every ten minutes with `/etc/spectral-line.logrotate` and its own state file.
+It replaces the previous `/etc/logrotate.d/spectral-line` rule. Nonempty logs
+rotate daily or at the first check above 128 MiB. Each log retains up to 1024
+rotated files for up to 365 days. Compression starts on the next rotation.
+Files can exceed the threshold between checks. Monitor free space on `/var/log`.
+
+Verify on each host after [deploying logging](../ansible/README.md#log-storage-and-rotation).
+
+```sh
+sudo journalctl --disk-usage
+systemctl list-timers spectral-line-logrotate.timer
+sudo journalctl -u spectral-line-logrotate.service -n 10 --no-pager
+sudo ls -lh /var/log/spectral-line/
+```
+
+Both programs select info level or higher when `Debug` is false or omitted.
+Set `Debug: true` to include debug messages at the next start. Recorder
+upgrades preserve the existing configuration.
+
+### Subband monitoring
 
 With `subband_monitor: true`, baseband, spectral-line and continuum modes
 publish the first matching input frame immediately. Each stream then publishes

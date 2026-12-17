@@ -1,0 +1,8 @@
+[Unit]
+Description=Rotate Spectral Line project logs
+After=rsyslog.service
+
+[Service]
+Type=oneshot
+StateDirectory=spectral-line-logrotate
+ExecStart=/usr/sbin/logrotate --state /var/lib/spectral-line-logrotate/status /etc/spectral-line.logrotate

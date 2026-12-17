@@ -1,12 +1,13 @@
-/var/log/spectral-line/receiver.log {
+/var/log/spectral-line/receiver.log /var/log/spectral-line/recorder.log /var/log/spectral-line/monitor.log {
     daily
     maxsize 128M
-    rotate 365
+    rotate 1024
     maxage 365
     missingok
     notifempty
     compress
     delaycompress
+    sharedscripts
     postrotate
         systemctl kill -s HUP rsyslog.service
     endscript

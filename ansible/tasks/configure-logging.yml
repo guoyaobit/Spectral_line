@@ -1,0 +1,110 @@
+---
+- name: Install project log archiving dependencies
+  apt:
+    name:
+      - rsyslog
+      - logrotate
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Look up the rsyslog account when the distribution provides one
+  getent:
+    database: passwd
+    key: syslog
+    fail_key: false
+
+- name: Look up the log reader group when the distribution provides one
+  getent:
+    database: group
+    key: adm
+    fail_key: false
+
+- name: Create the project log directory
+  file:
+    path: /var/log/spectral-line
+    state: directory
+    owner: "{{ 'syslog' if (ansible_facts.getent_passwd.syslog | default(none)) else 'root' }}"
+    group: "{{ 'adm' if (ansible_facts.getent_group.adm | default(none)) else 'root' }}"
+    mode: "0750"
+
+- name: Create the journald drop-in directory
+  file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
+- name: Install the host-wide persistent journal policy
+  copy:
+    src: "{{ playbook_dir }}/../systemd/90-spectral-line-journal.conf"
+    dest: /etc/systemd/journald.conf.d/90-spectral-line-journal.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: spectral_line_journal_policy
+
+- name: Apply journal policy changes
+  systemd:
+    name: systemd-journald.service
+    state: restarted
+  when: spectral_line_journal_policy.changed and not ansible_check_mode
+
+- name: Flush runtime journal entries to persistent storage
+  command: journalctl --flush
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Route project journal entries to separate files
+  copy:
+    src: "{{ playbook_dir }}/../systemd/10-spectral-line-rsyslog.conf"
+    dest: /etc/rsyslog.d/10-spectral-line.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: spectral_line_log_archive
+
+- name: Validate rsyslog configuration
+  command: rsyslogd -N1
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Apply project log routing
+  systemd:
+    name: rsyslog.service
+    enabled: true
+    state: "{{ 'restarted' if spectral_line_log_archive.changed else 'started' }}"
+  when: not ansible_check_mode
+
+- name: Install the project log rotation policy outside the system daily schedule
+  copy:
+    src: "{{ playbook_dir }}/../systemd/spectral-line.logrotate"
+    dest: /etc/spectral-line.logrotate
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/logrotate --debug %s
+
+- name: Install the project log rotation units
+  copy:
+    src: "{{ playbook_dir }}/../systemd/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - spectral-line-logrotate.service
+    - spectral-line-logrotate.timer
+  register: spectral_line_rotation_units
+
+- name: Remove the old receiver rule to avoid two independent rotation schedules
+  file:
+    path: /etc/logrotate.d/spectral-line
+    state: absent
+
+- name: Enable ten-minute rotation checks for project logs
+  systemd:
+    name: spectral-line-logrotate.timer
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if spectral_line_rotation_units.changed else 'started' }}"
+  when: not ansible_check_mode

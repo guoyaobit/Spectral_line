@@ -9,6 +9,7 @@
 #include <SpectrumSender.hpp>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <condition_variable>
@@ -138,10 +139,13 @@ public:
     logger_ = std::make_shared<spdlog::async_logger>(
         "async_logger", std::make_shared<spdlog::sinks::stdout_sink_mt>(),
         spdlog::thread_pool(),
-        spdlog::async_overflow_policy::block);
+        spdlog::async_overflow_policy::overrun_oldest);
 
     spdlog::set_default_logger(logger_);
-    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%^%l%$] %v");
+    // The journal already records the host time and process ID.
+    spdlog::set_pattern(std::getenv("JOURNAL_STREAM")
+                            ? "[%^%l%$] %v"
+                            : "[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%^%l%$] %v");
     spdlog::set_level(spdlog::level::debug);
     spdlog::flush_every(std::chrono::seconds(1));
   }
@@ -194,8 +198,16 @@ public:
   Packet *packet_pool = nullptr;
   std::size_t QUEUE_CAPACITY = 64; // key value about memory usage
   std::vector<SubbandConfig *> subbands;
+  struct RxStats {
+    uint64_t received = 0;
+    uint64_t lost = 0;
+    uint64_t late = 0;
+    uint64_t queue_full = 0;
+    uint64_t unaligned = 0;
+  };
   struct StreamContext {
     bool enable = false;
+    RxStats rx_stats;
 
     int subband_id = -1;
 
