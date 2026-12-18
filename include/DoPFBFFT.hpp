@@ -113,57 +113,34 @@ extern "C" __global__ void uint8_offsetIQ_to_ring(const uint8_t *__restrict__ sr
   size_t ring_idx = (head + idx) % W;
   gpuRing[ring_idx] = make_float2(re, im);
 }
-extern "C" __global__
-void continuum_power_accumulate(
-    const complexf* __restrict__ A,
-    const complexf* __restrict__ B,
-    size_t N,
-    float* __restrict__ sumPower)
-{
-    __shared__ float sdata[256];
-
-    const unsigned int tid = threadIdx.x;
-    const size_t idx =
-        blockIdx.x * blockDim.x + tid;
-
-    float power = 0.0f;
-
-    if (idx < N)
-    {
-        // Keep the previous shifted-bin reduction order as well.
-        const size_t fft_idx = idx < N / 2 ? idx + N / 2 : idx - N / 2;
-        const float ax = A[fft_idx].x;
-        const float ay = A[fft_idx].y;
-
-        const float bx = B[fft_idx].x;
-        const float by = B[fft_idx].y;
-
-        power =
-            fmaf(ax, ax, ay * ay) +
-            fmaf(bx, bx, by * by);
-    }
-
-    sdata[tid] = power;
+// One block per VDIF frame. Each thread sums 16 complex sample pairs.
+// Even four -128 components give at most 2^28 counts per frame.
+using PowerSum = unsigned long long;
+extern "C" __global__ void continuum_power_accumulate(
+    const uchar2 *x, const uchar2 *y, unsigned valid, unsigned on,
+    PowerSum *totals) {
+  const unsigned frame = blockIdx.x;
+  const unsigned bit = 1u << frame;
+  if (!(valid & bit)) return;
+  const unsigned tid = threadIdx.x;
+  unsigned sum = 0;
+  for (unsigned i = tid; i < SAMPLES_PER_PACKET; i += blockDim.x) {
+    const unsigned j = frame * SAMPLES_PER_PACKET + i;
+    const uchar2 a = x[j], b = y[j];
+    const int xi = int(a.x) - 128, xq = int(a.y) - 128;
+    const int yi = int(b.x) - 128, yq = int(b.y) - 128;
+    sum += xi * xi + xq * xq + yi * yi + yq * yq;
+  }
+  __shared__ unsigned partial[256];
+  partial[tid] = sum;
+  __syncthreads();
+  for (unsigned stride = 128; stride; stride >>= 1) {
+    if (tid < stride) partial[tid] += partial[tid + stride];
     __syncthreads();
-
-    for (unsigned int s = blockDim.x / 2; s > 32; s >>= 1)
-    {
-        if (tid < s)
-            sdata[tid] += sdata[tid + s];
-
-        __syncthreads();
-    }
-
-    if (tid < 32)
-    {
-        float sum = sdata[tid] + sdata[tid + 32];
-        for (int offset = 16; offset > 0; offset /= 2)
-            sum += __shfl_down_sync(0xffffffffU, sum, offset);
-        if (tid == 0)
-            atomicAdd(sumPower, sum);
-    }
-
+  }
+  if (!tid) atomicAdd(totals + ((on & bit) != 0), PowerSum(partial[0]));
 }
+
 enum class NoiseState : uint8_t { OFF = 0, ON = 1, BLANK = 2 };
 
 inline bool uniform_noise_inputs(const std::vector<uint8_t> &a,
@@ -177,6 +154,7 @@ inline bool uniform_noise_inputs(const std::vector<uint8_t> &a,
 
 struct HostRingSlot {
   float4 *data = nullptr;
+  PowerSum raw_power = 0;
   float sumPower = 0.0f;
   cudaEvent_t event = nullptr;
   std::atomic<bool> used{false};
@@ -202,10 +180,6 @@ public:
     CUDA_CHECK(cudaStreamCreateWithFlags(&sH2DA, cudaStreamNonBlocking));
     CUDA_CHECK(cudaStreamCreateWithFlags(&sH2DB, cudaStreamNonBlocking));
 
-    // Per-polarization conversion + PFB + FFT streams.
-    CUDA_CHECK(cudaStreamCreateWithFlags(&sPFBA, cudaStreamNonBlocking));
-    CUDA_CHECK(cudaStreamCreateWithFlags(&sPFBB, cudaStreamNonBlocking));
-
     // Stokes accumulation and device-to-host stream.
     CUDA_CHECK(cudaStreamCreateWithFlags(&sD2H, cudaStreamNonBlocking));
 
@@ -215,68 +189,74 @@ public:
       CUDA_CHECK(cudaMalloc((void **)&m_rawB[i], m_Nfft * 2));
     }
 
-    size_t device_input_bytes = m_Nfft*m_num_taps * sizeof(complexf); // after conversion int8->float complex
-    m_pfb_ringsize = m_Nfft * m_num_taps;
+    const bool spectral = cfg.observation_mode == ObservationMode::SPECTRAL;
+    if (spectral) {
+      CUDA_CHECK(cudaStreamCreateWithFlags(&sPFBA, cudaStreamNonBlocking));
+      CUDA_CHECK(cudaStreamCreateWithFlags(&sPFBB, cudaStreamNonBlocking));
+      size_t device_input_bytes = m_Nfft*m_num_taps * sizeof(complexf); // after conversion int8->float complex
+      m_pfb_ringsize = m_Nfft * m_num_taps;
 
-    CUDA_CHECK(cudaMalloc((void **)&m_d_inputA, device_input_bytes)); // size num_taps*m_Nfft complexf
-    CUDA_CHECK(cudaMemset(m_d_inputA, 0, device_input_bytes));
-    CUDA_CHECK(cudaMalloc((void **)&m_d_inputB, device_input_bytes)); // size num_taps*m_Nfft complexf
-    CUDA_CHECK(cudaMemset(m_d_inputB, 0, device_input_bytes));
-    //  PFB result
-    size_t device_pfbed_bytes = m_Nfft * sizeof(complexf);
-    CUDA_CHECK(cudaMalloc((void **)&m_d_pfbedA, device_pfbed_bytes)); // m_Nfft complexf
-    CUDA_CHECK(cudaMemset(m_d_pfbedA, 0, device_pfbed_bytes));
+      CUDA_CHECK(cudaMalloc((void **)&m_d_inputA, device_input_bytes)); // size num_taps*m_Nfft complexf
+      CUDA_CHECK(cudaMemset(m_d_inputA, 0, device_input_bytes));
+      CUDA_CHECK(cudaMalloc((void **)&m_d_inputB, device_input_bytes)); // size num_taps*m_Nfft complexf
+      CUDA_CHECK(cudaMemset(m_d_inputB, 0, device_input_bytes));
+      //  PFB result
+      size_t device_pfbed_bytes = m_Nfft * sizeof(complexf);
+      CUDA_CHECK(cudaMalloc((void **)&m_d_pfbedA, device_pfbed_bytes)); // m_Nfft complexf
+      CUDA_CHECK(cudaMemset(m_d_pfbedA, 0, device_pfbed_bytes));
 
-    CUDA_CHECK(cudaMalloc((void **)&m_d_pfbedB, device_pfbed_bytes)); // m_Nfft complexf
-    CUDA_CHECK(cudaMemset(m_d_pfbedB, 0, device_pfbed_bytes));
-    
-    // fft result
-    for (size_t i = 0; i < PIPELINE_SLOTS; ++i) {
-      CUDA_CHECK(cudaMalloc((void **)&m_ffted_bufsA[i], device_pfbed_bytes));
-      CUDA_CHECK(cudaMalloc((void **)&m_ffted_bufsB[i], device_pfbed_bytes));
+      CUDA_CHECK(cudaMalloc((void **)&m_d_pfbedB, device_pfbed_bytes)); // m_Nfft complexf
+      CUDA_CHECK(cudaMemset(m_d_pfbedB, 0, device_pfbed_bytes));
+
+      // fft result
+      for (size_t i = 0; i < PIPELINE_SLOTS; ++i) {
+        CUDA_CHECK(cudaMalloc((void **)&m_ffted_bufsA[i], device_pfbed_bytes));
+        CUDA_CHECK(cudaMalloc((void **)&m_ffted_bufsB[i], device_pfbed_bytes));
+      }
+
+      // stokes accumulate result
+      CUDA_CHECK(cudaMalloc((void **)&m_acc_stokes_ON, m_Nfft * sizeof(float4)));
+      CUDA_CHECK(cudaMalloc((void **)&m_acc_stokes_OFF, m_Nfft * sizeof(float4)));
+      CUDA_CHECK(cudaMemset(m_acc_stokes_ON, 0, m_Nfft * sizeof(float4)));
+      CUDA_CHECK(cudaMemset(m_acc_stokes_OFF, 0, m_Nfft * sizeof(float4)));
+
+      // pfb filters
+      size_t taps_bytes = m_Nfft * m_num_taps * sizeof(float);
+      CUDA_CHECK(cudaMalloc((void **)&m_filters, taps_bytes));
+      CUDA_CHECK(cudaMemcpy(m_filters, taps_host, taps_bytes, cudaMemcpyHostToDevice));
+
+      // create cuFFT plan for m_Nfft complex->complex
+      CUFFT_CHECK(cufftPlan1d(&m_planA, static_cast<int>(m_Nfft), CUFFT_C2C, 1));
+      CUFFT_CHECK(cufftSetStream(m_planA, sPFBA));
+      CUFFT_CHECK(cufftPlan1d(&m_planB, static_cast<int>(m_Nfft), CUFFT_C2C, 1));
+      CUFFT_CHECK(cufftSetStream(m_planB, sPFBB));
+    } else {
+      if (cfg.batchsize() > 32)
+        throw std::runtime_error("Continuum frame mask exceeds 32 bits");
+      CUDA_CHECK(cudaMalloc((void **)&d_power, 2 * sizeof(PowerSum)));
+      CUDA_CHECK(cudaMemsetAsync(d_power, 0, 2 * sizeof(PowerSum), sD2H));
     }
-    
-    // stokes accumulate result
-    CUDA_CHECK(cudaMalloc((void **)&m_acc_stokes_ON, m_Nfft * sizeof(float4)));
-    CUDA_CHECK(cudaMalloc((void **)&m_acc_stokes_OFF, m_Nfft * sizeof(float4)));
-    CUDA_CHECK(cudaMemset(m_acc_stokes_ON, 0, m_Nfft * sizeof(float4)));
-    CUDA_CHECK(cudaMemset(m_acc_stokes_OFF, 0, m_Nfft * sizeof(float4)));
-
-    // pfb filters
-    size_t taps_bytes = m_Nfft * m_num_taps * sizeof(float);
-    CUDA_CHECK(cudaMalloc((void **)&m_filters, taps_bytes));
-    CUDA_CHECK(cudaMemcpy(m_filters, taps_host, taps_bytes, cudaMemcpyHostToDevice));
-
-    // allocate sum power for continuum
-
-    CUDA_CHECK(cudaMalloc((void **)&d_sumPower_ON, sizeof(float)));
-    CUDA_CHECK(cudaMemset(d_sumPower_ON, 0, sizeof(float)));
-    CUDA_CHECK(cudaMalloc((void **)&d_sumPower_OFF, sizeof(float)));
-    CUDA_CHECK(cudaMemset(d_sumPower_OFF, 0, sizeof(float)));
-
-    // create cuFFT plan for m_Nfft complex->complex
-    CUFFT_CHECK(cufftPlan1d(&m_planA, static_cast<int>(m_Nfft), CUFFT_C2C, 1));
-    CUFFT_CHECK(cufftSetStream(m_planA, sPFBA));
-    CUFFT_CHECK(cufftPlan1d(&m_planB, static_cast<int>(m_Nfft), CUFFT_C2C, 1));
-    CUFFT_CHECK(cufftSetStream(m_planB, sPFBB));
     // events for stream sync
     for (size_t i = 0; i < PIPELINE_SLOTS; ++i) {
       CUDA_CHECK(cudaEventCreateWithFlags(&evtH2DA_done[i], cudaEventDisableTiming));
       CUDA_CHECK(cudaEventCreateWithFlags(&evtH2DB_done[i], cudaEventDisableTiming));
       CUDA_CHECK(cudaEventCreateWithFlags(&evtRawA_consumed[i], cudaEventDisableTiming));
       CUDA_CHECK(cudaEventCreateWithFlags(&evtRawB_consumed[i], cudaEventDisableTiming));
+      if (!spectral) continue;
       CUDA_CHECK(cudaEventCreateWithFlags(&evtPFBA_done[i], cudaEventDisableTiming));
       CUDA_CHECK(cudaEventCreateWithFlags(&evtPFBB_done[i], cudaEventDisableTiming));
       CUDA_CHECK(cudaEventCreateWithFlags(&evtAccum_done[i], cudaEventDisableTiming));
     }
 
-    m_block_ns = std::llround(cfg.fft_period() * 1e9);
+    m_block_ns = spectral ? std::llround(cfg.fft_period() * 1e9) : FRAME_NS;
     m_window_ns = cfg.integration_window_ns();
     // result on host ring buffer
     SLOT_SIZE = m_Nfft * sizeof(float4);
     for (auto &slot : m_hring) {
-      CUDA_CHECK(cudaMallocHost(reinterpret_cast<void **>(&slot.data), SLOT_SIZE));
-      memset(slot.data, 0, SLOT_SIZE);
+      if (spectral) {
+        CUDA_CHECK(cudaMallocHost(reinterpret_cast<void **>(&slot.data), SLOT_SIZE));
+        memset(slot.data, 0, SLOT_SIZE);
+      }
       CUDA_CHECK(cudaEventCreateWithFlags(&slot.event, cudaEventBlockingSync));
     }
     sender_thread_ = std::thread(&GpuPfbFft::send_data, this);
@@ -354,8 +334,8 @@ public:
           }
         }
 
-        const uint64_t pfb_delay_ns = pfb_group_delay_ns(
-            m_num_taps, m_Nfft, cfg.sampling_rate);
+        const uint64_t pfb_delay_ns = cfg.observation_mode == ObservationMode::SPECTRAL
+            ? pfb_group_delay_ns(m_num_taps, m_Nfft, cfg.sampling_rate) : 0;
         const uint64_t integration_center_ns = slot.first_timestamp_ns + m_window_ns / 2;
         const uint64_t compensated_center_ns =
             compensate_delay_ns(integration_center_ns, pfb_delay_ns);
@@ -411,13 +391,28 @@ public:
                         m_result_send_failures);
   }
   ~GpuPfbFft() {
-    // sD2H depends on both PFB/FFT streams. No more host slots follow.
+    // No more host slots follow.
     producer_done_.store(true, std::memory_order_release);
     sender_thread_.join();
     const auto error = cudaStreamSynchronize(sD2H);
     if (error != cudaSuccess)
       GlobalConfig::getInstance().logger_->error("Subband {} shutdown: {}",
                                                  m_subband_id, cudaGetErrorString(error));
+    if (d_power) {
+      cudaFree(d_power);
+      for (size_t i = 0; i < PIPELINE_SLOTS; ++i) {
+        cudaFree(m_rawA[i]);
+        cudaFree(m_rawB[i]);
+        cudaEventDestroy(evtH2DA_done[i]);
+        cudaEventDestroy(evtH2DB_done[i]);
+        cudaEventDestroy(evtRawA_consumed[i]);
+        cudaEventDestroy(evtRawB_consumed[i]);
+      }
+      for (auto &slot : m_hring) cudaEventDestroy(slot.event);
+      cudaStreamDestroy(sH2DA);
+      cudaStreamDestroy(sH2DB);
+      cudaStreamDestroy(sD2H);
+    }
   }
   void update_noise_state(NoiseState new_state)
 {
@@ -482,6 +477,13 @@ public:
           (timestamp_ns -
           m_noise_cycle_start_ns)
           % period_ns;
+
+      if (cfg.observation_mode == ObservationMode::CONTINUUM) {
+          // Half-open guard [edge - blank, edge + blank) at frame starts.
+          const auto since = phase < on_ns ? phase : phase - on_ns;
+          const auto until = phase < on_ns ? on_ns - phase : period_ns - phase;
+          return since < blank_ns || until <= blank_ns;
+      }
 
       // Distance from the OFF-to-ON transition.
       uint64_t dist_on =
@@ -550,7 +552,7 @@ public:
       ++m_invalid_input_blocks;
       if ((m_invalid_input_blocks & (m_invalid_input_blocks - 1)) == 0) {
         cfg.logger_->warn(
-            "Subband {} incomplete FFT input: seconds {}, frame {}, "
+            "Subband {} incomplete input batch: seconds {}, frame {}, "
             "A {}/{}, B {}/{}, alignment gap {}, total incomplete blocks {}",
             m_subband_id, m_input_packet_id / VDIF::FRAMES_PER_SECOND,
             m_input_packet_id % VDIF::FRAMES_PER_SECOND,
@@ -564,28 +566,30 @@ public:
         readblockA->hdrs[0].getSecondsFromEpoch(),
         readblockA->hdrs[0].getFrameNumber()
     );
-    if (cfg.cal_mode) {
-      const size_t packets = static_cast<size_t>(cfg.batchsize());
-      const bool uniform = input_valid &&
-          uniform_noise_inputs(readblockA->noise_state, readblockB->noise_state, packets);
-      if (uniform) {
-        const auto state = static_cast<NoiseState>(readblockA->noise_state[0]);
-        if (state != m_last_input_noise_state)
+    if (cfg.observation_mode == ObservationMode::SPECTRAL) {
+      if (cfg.cal_mode) {
+        const size_t packets = static_cast<size_t>(cfg.batchsize());
+        const bool uniform = input_valid &&
+            uniform_noise_inputs(readblockA->noise_state, readblockB->noise_state, packets);
+        if (uniform) {
+          const auto state = static_cast<NoiseState>(readblockA->noise_state[0]);
+          if (state != m_last_input_noise_state)
+            m_noise_uniform_blocks = 0;
+          m_last_input_noise_state = state;
+          if (m_noise_uniform_blocks < m_num_taps) ++m_noise_uniform_blocks;
+          update_noise_state(state);
+        } else {
           m_noise_uniform_blocks = 0;
-        m_last_input_noise_state = state;
-        if (m_noise_uniform_blocks < m_num_taps) ++m_noise_uniform_blocks;
-        update_noise_state(state);
-      } else {
-        m_noise_uniform_blocks = 0;
+        }
+        m_noise_output_valid = m_noise_uniform_blocks >= m_num_taps;
       }
-      m_noise_output_valid = m_noise_uniform_blocks >= m_num_taps;
-    }
 
-    if (!input_valid)
-      m_pfb_invalid_blocks_remaining = m_num_taps;
-    m_current_pfb_output_valid = m_pfb_invalid_blocks_remaining == 0;
-    if (m_pfb_invalid_blocks_remaining != 0)
-      --m_pfb_invalid_blocks_remaining;
+      if (!input_valid)
+        m_pfb_invalid_blocks_remaining = m_num_taps;
+      m_current_pfb_output_valid = m_pfb_invalid_blocks_remaining == 0;
+      if (m_pfb_invalid_blocks_remaining != 0)
+        --m_pfb_invalid_blocks_remaining;
+    }
 
     if (m_pipeline_used[m_pipeline_slot]) {
       CUDA_CHECK(cudaStreamWaitEvent(sH2DA, evtRawA_consumed[m_pipeline_slot], 0));
@@ -599,6 +603,15 @@ public:
     // reading it before dequeuing another; only H2D is waited on, not compute.
     CUDA_CHECK(cudaEventSynchronize(evtH2DA_done[m_pipeline_slot]));
     CUDA_CHECK(cudaEventSynchronize(evtH2DB_done[m_pipeline_slot]));
+    if (cfg.observation_mode == ObservationMode::CONTINUUM) {
+      accumulate_continuum(*readblockA, *readblockB, cfg.cal_mode);
+      // Both H2D copies completed above. Do not overwrite either GPU input
+      // until the last reduction reading this slot has finished.
+      CUDA_CHECK(cudaEventRecord(evtRawA_consumed[m_pipeline_slot], sD2H));
+      CUDA_CHECK(cudaEventRecord(evtRawB_consumed[m_pipeline_slot], sD2H));
+      m_pipeline_used[m_pipeline_slot] = true;
+      m_pipeline_slot = (m_pipeline_slot + 1) % PIPELINE_SLOTS;
+    }
     return true;
   }
   void submit_PFB_FFT() {
@@ -653,8 +666,7 @@ public:
       CUDA_CHECK(cudaMemsetAsync(noise_on ? m_acc_stokes_ON : m_acc_stokes_OFF,
                                 0, m_Nfft * sizeof(float4), sD2H));
     } else {
-      CUDA_CHECK(cudaMemsetAsync(noise_on ? d_sumPower_ON : d_sumPower_OFF,
-                                0, sizeof(float), sD2H));
+      CUDA_CHECK(cudaMemsetAsync(d_power + noise_on, 0, sizeof(PowerSum), sD2H));
     }
     return true;
   }
@@ -687,12 +699,15 @@ private:
       CUDA_CHECK(cudaMemcpyAsync(slot.data, acc, SLOT_SIZE, cudaMemcpyDeviceToHost, sD2H));
       CUDA_CHECK(cudaMemsetAsync(acc, 0, SLOT_SIZE, sD2H));
     } else {
-      auto *acc = on ? d_sumPower_ON : d_sumPower_OFF;
-      CUDA_CHECK(cudaMemcpyAsync(&slot.sumPower, acc, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
-      CUDA_CHECK(cudaMemsetAsync(acc, 0, sizeof(float), sD2H));
+      CUDA_CHECK(cudaMemcpyAsync(&slot.raw_power, d_power + on, sizeof(PowerSum),
+                                 cudaMemcpyDeviceToHost, sD2H));
+      CUDA_CHECK(cudaMemsetAsync(d_power + on, 0, sizeof(PowerSum), sD2H));
     }
     CUDA_CHECK(cudaEventRecord(slot.event, sD2H));
     CUDA_CHECK(cudaEventSynchronize(slot.event));
+    if (!spectral) {
+      slot.sumPower = static_cast<float>(slot.raw_power);
+    }
     slot.used.store(true, std::memory_order_release);
     m_hhead = (m_hhead + 1) % NUM_SLOTS;
   }
@@ -700,6 +715,60 @@ private:
   void finish_window() {
     publish_state(true);
     publish_state(false);
+  }
+
+  static constexpr uint64_t FRAME_NS = 1000000000ULL / VDIF::FRAMES_PER_SECOND;
+
+  void accumulate_continuum(const PacketBatch &a, const PacketBatch &b, bool cal) {
+    if (!a.header_valid || !b.header_valid) return;
+    unsigned valid = 0, on = 0;
+    const auto flush = [&]() {
+      if (!valid) return;
+      continuum_power_accumulate<<<a.count, 256, 0, sD2H>>>(
+          reinterpret_cast<const uchar2 *>(m_rawA[m_pipeline_slot]),
+          reinterpret_cast<const uchar2 *>(m_rawB[m_pipeline_slot]), valid, on, d_power);
+      CUDA_CHECK(cudaGetLastError());
+      valid = on = 0;
+    };
+    const uint64_t base = m_timestamp_ns;
+    for (int i = 0; i < a.count; ++i) {
+      const uint64_t id = m_input_packet_id + i;
+      m_timestamp_ns = base + i * FRAME_NS;
+      const uint64_t phase = (id * FRAME_NS) % m_window_ns;
+      const uint64_t start = m_timestamp_ns - phase;
+      bool usable = a.pkt_id[i] == id && b.pkt_id[i] == id;
+      if (cal && usable) {
+        const auto state = a.noise_state[i];
+        usable = state <= 1 && state == b.noise_state[i];
+        if (usable) {
+          update_noise_state(static_cast<NoiseState>(state));
+          usable = !is_noise_blank(m_timestamp_ns);
+        }
+      }
+      if (!m_started) {
+        if (phase >= FRAME_NS) continue;
+        m_started = true;
+        m_window_start_ns = start;
+      }
+      if (start < m_window_start_ns) continue;
+      if (start > m_window_start_ns) {
+        flush();
+        finish_window();
+        m_window_start_ns = start;
+      }
+      if (usable) {
+        const bool is_on = cal && m_noise_state == NoiseState::ON;
+        if (m_counts[is_on]++ == 0) m_first_packet[is_on] = id;
+        valid |= 1u << i;
+        if (is_on) on |= 1u << i;
+      }
+      if (phase + FRAME_NS >= m_window_ns) {
+        flush();
+        finish_window();
+        m_window_start_ns += m_window_ns;
+      }
+    }
+    flush();
   }
 
   void accumulate_current_fft() {
@@ -732,13 +801,8 @@ private:
       const int grid = (m_Nfft + threads - 1) / threads;
       auto *a = m_ffted_bufsA[m_pipeline_slot];
       auto *b = m_ffted_bufsB[m_pipeline_slot];
-      if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-        stokes_IQUV_accumulate<<<grid, threads, 0, sD2H>>>(
-            a, b, m_Nfft, on ? m_acc_stokes_ON : m_acc_stokes_OFF);
-      } else {
-        continuum_power_accumulate<<<grid, threads, 0, sD2H>>>(
-            a, b, m_Nfft, on ? d_sumPower_ON : d_sumPower_OFF);
-      }
+      stokes_IQUV_accumulate<<<grid, threads, 0, sD2H>>>(
+          a, b, m_Nfft, on ? m_acc_stokes_ON : m_acc_stokes_OFF);
       CUDA_CHECK(cudaGetLastError());
     }
     // Close even if the last block was blanked or invalid.
@@ -774,8 +838,7 @@ private:
   complexf *m_d_pfbedB = nullptr;
 
   // sum power for continuum
-  float *d_sumPower_ON;
-  float *d_sumPower_OFF;
+  PowerSum *d_power = nullptr;
   // cuFFT plan
   cufftHandle m_planA = 0;
   cufftHandle m_planB = 0;

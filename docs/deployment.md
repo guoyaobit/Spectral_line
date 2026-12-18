@@ -321,12 +321,15 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
 - Spectral line (1) uses `win_bw` and `win_channels` to determine FFT length.
   The result must be a multiple of 4096 and at least 65536. Only this mode
   reads `subbands[].windows`, `local_sdfits` and local SDFITS metadata.
-- Continuum (2) sums the entire 256 MHz subband using a fixed 65536-point
-  FFT. Changing spectral windows has no effect on continuum integration.
+- Continuum (2) sums dual-polarization time-domain power across
+  256 MHz without PFB or FFT. Upgrade all senders together. The old FFT sum
+  and new raw time-domain sum have different scales despite identical wire layouts.
+  Recorder rejects mismatched exposures (>1 us), so even one missing
+  frame on a single input can prevent a combined record.
 - Modes 1 and 2 use `gpu_id` and `port` for each enabled slot and ignore baseband settings.
   `integration_t` accepts fractional seconds and must be finite and positive.
-  The window is rounded to nanoseconds with a minimum of one FFT interval.
-  Each FFT belongs to the window containing its VDIF start. CAL ON and OFF
+  The window is rounded to nanoseconds with a minimum of one spectral FFT or one 16 us continuum frame.
+  Each FFT or frame belongs to the window containing its VDIF start. CAL ON and OFF
   share window timestamps and report separate exposures. Upgrade Recorder
   before starting senders. Use identical window settings on all nodes.
 - With `cal_mode: false`, the receiver ignores the entire `noise_source` section.
@@ -545,9 +548,9 @@ Stream 2 window=8 queue_drop_ranges #1-1 lost=173439:47232..173439:47263
 frames in them, excluding missing frames. The ranges cover full batch spans,
 including any input gaps. Adjacent spans are merged. Do not add their lengths
 to `Lost`. Baseband output skips rejected batches, leaving VDIF time gaps.
-Spectral and continuum processing realign the polarizations and invalidate
-PFB history and partial integrations at discontinuities, including simultaneous
-drops on both inputs. Realignment can discard additional unpaired data.
+Both modes realign the polarizations. Gaps invalidate spectral PFB history.
+Continuum excludes unpaired frames from both power and exposure, keeping
+the original VDIF window boundaries.
 
 A clean interval with advancing frames triggers `recovered`. Shutdown
 flushes pending counts as `final`.

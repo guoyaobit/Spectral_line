@@ -189,8 +189,9 @@ public:
 
   uint64_t integration_window_ns() const {
     (void)integration_fft_count(integration_t, total_nfft, sampling_rate);
-    return std::max<uint64_t>(std::llround(fft_period() * 1e9),
-                              std::llround(integration_t * 1e9));
+    const uint64_t minimum = observation_mode == ObservationMode::CONTINUUM
+        ? 1000000000ULL / VDIF::FRAMES_PER_SECOND : std::llround(fft_period() * 1e9);
+    return std::max<uint64_t>(minimum, std::llround(integration_t * 1e9));
   }
   // Input queues and backing memory.
   size_t Memory_pool_per_stream = 64; // GB
@@ -374,7 +375,7 @@ public:
         }
         total_nfft = static_cast<int>(std::llround(requested_nfft));
       } else if (!baseband) {
-        // Continuum integrates every FFT bin into one full-subband result.
+        // Keep the legacy header geometry and 16-frame transfer batch.
         total_nfft = 65536;
         win_channels = total_nfft;
         win_bw = sampling_rate;

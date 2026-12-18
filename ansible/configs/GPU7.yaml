@@ -19,7 +19,7 @@ cal_mode: false
 noise_source:
   period_ms: 1000
   duty_cycle: 50
-integration_t: 1 # VDIF window in seconds, minimum one FFT interval
+integration_t: 1 # VDIF window in seconds, minimum one FFT (spectral) or one frame (continuum)
 win_bw: 256e6
 win_channels: 65536
 # FFT length = round(256e6 / win_bw * win_channels): 65536..16777216,

@@ -56,7 +56,7 @@ PacketBatch *allocatePacketBatch(Packet *buffer, size_t numpkts) {
   batch->buffer = buffer;
   batch->pkts.resize(numpkts);
   batch->hdrs.resize(numpkts);
-  batch->pkt_id.resize(numpkts);
+  batch->pkt_id.resize(numpkts, UINT64_MAX);
   batch->noise_state.resize(numpkts);
   for (size_t i = 0; i < numpkts; i++) {
     batch->pkts[i] = &batch->buffer[i];
@@ -81,18 +81,19 @@ void subband_thread(int subband_id) {
   }
   cfg.init_cv.notify_all();
   {
-    cfg.logger_->debug("subband {}: spectrum line mode, PFB window generated",
-                      subband_id);
-    size_t num_taps = 4;
-    // PFB/FFT parameters.
-    int Nfft = cfg.total_nfft;
-    std::vector<float> pfbwin(num_taps * Nfft);
+    const bool spectral = cfg.observation_mode == ObservationMode::SPECTRAL;
+    std::vector<float> pfbwin;
     if (stop_requested.load(std::memory_order_relaxed)) return;
-    genPfbWin(pfbwin, num_taps * Nfft, num_taps);
+    if (spectral) {
+      constexpr int taps = 4;
+      pfbwin.resize(taps * cfg.total_nfft);
+      genPfbWin(pfbwin, taps * cfg.total_nfft, taps);
+    }
     if (stop_requested.load(std::memory_order_relaxed)) return;
     std::unique_ptr<GpuPfbFft> obj =
         std::make_unique<GpuPfbFft>(subband_id, pfbwin.data());
     while (obj->accumulate_one_block()) {
+      if (!spectral) continue;
       obj->submit_PFB_FFT();       // PFB+ FFT
       obj->StokesAcc();            // Stokes kernel
     }
