@@ -13,12 +13,13 @@
 | 退出码 | 通过 SSH 调用时，`0` 表示远程命令成功，`255` 通常表示 SSH 连接或认证失败。其余非零值按命令失败处理，查看标准错误和执行日志。批量任务失败时，部分文件可能已经落盘。 |
 | 标准输出 | 基带汇总输出执行日志。查询和绘图的 JSON 格式见各节。若退出码非零，标准输出可能不完整，不能作为成功结果使用。 |
 
-五个 Python 入口可独立调用，只需相应的 Python 第三方库。观测编号只允许 1–64 个 ASCII 字母、数字、点、下划线和连字符，且不能是 `.` 或 `..`。显控通过 SSH 拼接命令时，应在本地校验观测编号和数值参数。
+各 Python 入口可独立调用，只需相应的 Python 第三方库。观测编号只允许 1–64 个 ASCII 字母、数字、点、下划线和连字符，且不能是 `.` 或 `..`。显控通过 SSH 拼接命令时，应在本地校验观测编号和数值参数。
 
 | 操作 | 脚本 | 结果 |
 | --- | --- | --- |
 | 汇总基带 | `transfer_baseband.sh` | VDIF 文件和传输日志 |
 | 读取谱线头 | `dump_sdfits_header.py` | 每个 SDFITS 文件生成一个 JSON，默认读取首条积分 |
+| 读取连续谱头 | `dump_continuum_header.py` | 每个 `tp.fits` 生成一个 JSON，默认读取首行元数据 |
 | 读取基带帧头 | `dump_vdif_header.py` | 每个 VDIF 文件生成一个 JSON，默认读取首帧 |
 | 绘制谱线频谱 | `plot_spectrum_result.py` | PNG 和图片路径列表 |
 | 绘制基带频谱 | `plot_baseband_result.py` | 仅绘制 0000 分卷，返回 PNG 路径列表 |
@@ -82,7 +83,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 按观测编号查询时，脚本递归读取观测目录中的 `.sdfits`。
 每个文件旁生成同名的 `.sdfits.json`，例如 `510-514MHz_sb00_A_w0.sdfits.json`。
-两个头信息脚本均在标准输出中每个原始文件返回一行 JSON。重复执行会更新对应的 JSON。
+表中三个头信息脚本均在标准输出中每个原始文件返回一行 JSON。重复执行会更新对应的 JSON。
 旧入口 `dump_spectrum_header.py` 仍返回原有的 `files` 数组。新入口的单个对象包含以下字段。
 
 | 字段 | 含义 |
@@ -148,3 +149,18 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 默认路径为 `/data/<Observation_ID>/tp.png`。若目录内只有一个旧版
 `continuum_*.fits` 且没有 `tp.fits`，则使用该文件并生成同名 PNG。
 横轴为 UTC 积分开始时刻，纵轴为累计总功率，所有有效积分以同组散点绘制。
+
+## 7. 读取连续谱文件头
+
+~~~sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/dump_continuum_header.py --observation-id scan001'
+~~~
+
+脚本读取 `/data/scan001/tp.fits`，在同目录更新 `tp.fits.json`，同时向标准输出写一行相同的 JSON。
+也可直接传入 FITS 文件路径。返回字段与谱线头脚本一致，`table_header` 为 `CONTINUUM` 扩展头。
+默认读取第 0 行，`--row N` 从 0 开始选择。行元数据包括 `TIME`（UTC MJD）、`EXPOSURE`（秒）
+和 `CAL_ON`（0 关、1 开），省略功率列。空表默认返回零行，行号和行元数据均为 `null`。
+
+新版 `INTTIME` 是积分窗口时长，`EXPOSURE` 是单个状态的有效曝光。旧文件的 `INTTIME`
+可能是首行曝光时间，脚本按原值返回。未写入的关键字不会补造。实时查看行数可读取 `row_count`。
