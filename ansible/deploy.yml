@@ -82,26 +82,35 @@
     - name: Check for Avahi units on the receiver
       command: systemctl show --property=LoadState --value {{ item }}
       loop:
-        - avahi-daemon.socket
         - avahi-daemon.service
+        - avahi-daemon.socket
       register: spectral_line_avahi_units
       changed_when: false
       check_mode: false
 
-    - name: Stop and disable Avahi socket activation and service
+    - name: Disable installed Avahi units at boot
       systemd:
         name: "{{ item.item }}"
-        state: stopped
         enabled: false
       loop: "{{ spectral_line_avahi_units.results }}"
       loop_control:
         label: "{{ item.item }}"
       when: item.stdout | trim not in ['not-found', 'masked']
 
-    - name: Prevent Avahi from restarting on receiver CPUs
+    # Block reactivation before stopping either unit. A new service start
+    # can otherwise cancel the pending socket stop.
+    - name: Mask Avahi service and socket before stopping them
       systemd:
         name: "{{ item.item }}"
         masked: true
+      loop: "{{ spectral_line_avahi_units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stdout | trim not in ['not-found', 'masked']
+
+    - name: Stop Avahi service and then its socket
+      systemd:
+        name: "{{ item.item }}"
         state: stopped
       loop: "{{ spectral_line_avahi_units.results }}"
       loop_control:
