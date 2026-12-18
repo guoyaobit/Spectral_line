@@ -18,10 +18,10 @@
 | 操作 | 脚本 | 结果 |
 | --- | --- | --- |
 | 汇总基带 | `transfer_baseband.sh` | VDIF 文件和传输日志 |
-| 读取谱线头 | `dump_spectrum_header.py` | 默认每个 SDFITS 文件返回一项首条积分的头信息（JSON 数组 `files` 中的一项） |
-| 读取基带帧头 | `dump_vdif_header.py` | 默认每组 VDIF 分卷返回一项首帧头信息（JSON Lines 中的一行） |
+| 读取谱线头 | `dump_sdfits_header.py` | 每个 SDFITS 文件生成一个 JSON，默认读取首条积分 |
+| 读取基带帧头 | `dump_vdif_header.py` | 每个 VDIF 文件生成一个 JSON，默认读取首帧 |
 | 绘制谱线频谱 | `plot_spectrum_result.py` | PNG 和图片路径列表 |
-| 绘制基带频谱 | `plot_baseband_result.py` | PNG 和图片路径列表 |
+| 绘制基带频谱 | `plot_baseband_result.py` | 仅绘制 0000 分卷，返回 PNG 路径列表 |
 | 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG 和图片路径列表 |
 
 三种绘图命令成功后，标准输出均为一个带 `observation_id` 和 `plots` 的 JSON 对象。
@@ -77,12 +77,13 @@ ssh -o BatchMode=yes root@192.168.10.19 \
 
 ~~~sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
-  '/usr/bin/python3 /opt/Spectral_line_tools/dump_spectrum_header.py --observation-id scan001'
+  '/usr/bin/python3 /opt/Spectral_line_tools/dump_sdfits_header.py --observation-id scan001'
 ~~~
 
 按观测编号查询时，脚本递归读取观测目录中的 `.sdfits`。
-标准输出返回一个 JSON 对象，包含 `observation_id` 和 `files`，每个文件在数组中占一项。
-`files` 的每项包括：
+每个文件旁生成同名的 `.sdfits.json`，例如 `510-514MHz_sb00_A_w0.sdfits.json`。
+两个头信息脚本均在标准输出中每个原始文件返回一行 JSON。重复执行会更新对应的 JSON。
+旧入口 `dump_spectrum_header.py` 仍返回原有的 `files` 数组。新入口的单个对象包含以下字段。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -101,10 +102,9 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/dump_vdif_header.py --observation-id scan001'
 ~~~
 
-递归查找观测目录中的 `.vdif`。默认在同一父目录内按去掉分卷号后的文件主名分组，
-只读取每组中分卷号最小的现有文件的首帧。无法识别分卷命名的文件各自算一组。
-使用 `--all-parts` 取消分卷筛选，使用 `--count N` 从每个选中文件读取最多 N 帧。
-标准输出每帧一行 JSON，包含文件相对路径 `file`、字节偏移 `offset_bytes`、
+递归读取所有 `.vdif` 分卷，每卷旁生成一个 JSON，例如 `GPU0/384-640MHz_sb00_AX_0001.vdif.json`。
+默认读取首帧。使用 `--count N` 时，N 大于 1 的结果在一个对象的 `frames` 数组中保存最多 N 帧。
+`file` 为相对路径。帧头包含字节偏移 `offset_bytes`、
 帧号 `frame_number`、线程号 `thread_id`、量化位数 `bits_per_sample` 等字段。
 
 ## 4. 绘制谱线频谱图
@@ -129,7 +129,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_baseband_result.py --observation-id scan001'
 ~~~
 
-每个 VDIF 分卷文件都生成一张图。绘图只读取该文件的第一帧，对 4096 个复采样点做 FFT。横轴为频率（MHz，以基带中心为零），
+只绘制 `_0000.vdif` 和旧命名的 `_part0000.vdif`，缺少首卷时不使用后续分卷替代。绘图只读取该文件的第一帧，对 4096 个复采样点做 FFT。横轴为频率（MHz，以基带中心为零），
 纵轴为每个 FFT 频点的功率（dBFS）。首帧无效或截断时，脚本报告错误。
 
 图片写入 STORAGE 的 `/data/scan001/baseband_plots/`，保留来源目录和文件主名，例如

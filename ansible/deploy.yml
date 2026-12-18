@@ -469,6 +469,7 @@
         mode: "0644"
       loop:
         - dump_spectrum_header.py
+        - dump_sdfits_header.py
         - dump_vdif_header.py
         - plot_spectrum_result.py
         - plot_baseband_result.py
@@ -491,6 +492,7 @@
           - --help
       loop:
         - dump_spectrum_header.py
+        - dump_sdfits_header.py
         - dump_vdif_header.py
         - plot_spectrum_result.py
         - plot_baseband_result.py
