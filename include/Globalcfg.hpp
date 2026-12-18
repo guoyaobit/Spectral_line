@@ -187,13 +187,10 @@ public:
     return static_cast<double>(total_nfft) / sampling_rate;
   }
 
-  // The accumulator and spectrum header use the same whole-block count.
-  int integration_blocks() const {
-    return integration_fft_count(integration_t, total_nfft, sampling_rate);
-  }
-
-  double integration_time() const {
-    return fft_integration_seconds(integration_blocks(), total_nfft, sampling_rate);
+  uint64_t integration_window_ns() const {
+    (void)integration_fft_count(integration_t, total_nfft, sampling_rate);
+    return std::max<uint64_t>(std::llround(fft_period() * 1e9),
+                              std::llround(integration_t * 1e9));
   }
   // Input queues and backing memory.
   size_t Memory_pool_per_stream = 64; // GB
@@ -391,7 +388,7 @@ public:
         }
         if (config["integration_t"])
           integration_t = config["integration_t"].as<double>();
-        (void)integration_blocks(); // Validate before creating windows/senders.
+        (void)integration_window_ns(); // Validate before creating windows/senders.
         if (config["cal_mode"])
           cal_mode = config["cal_mode"].as<bool>();
         if (cal_mode && config["noise_source"]) {
@@ -519,7 +516,7 @@ public:
           w->end_freq = w->start_freq + w->BW;
           w->sender.init(Storage_node_ip, w->port,
                          static_cast<uint16_t>(ServerID));
-          w->header.exposure = integration_time();
+          w->header.exposure = 0; // Filled from the published per-state block count.
           w->header.obs_id = Observation_numeric_id;
           w->header.channel_bw_hz = channel_bw_hz;
           w->header.subband_start_freq = sb->start_freq;

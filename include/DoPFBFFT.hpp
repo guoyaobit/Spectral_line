@@ -182,7 +182,7 @@ struct HostRingSlot {
   std::atomic<bool> used{false};
   uint64_t first_timestamp_ns = 0;
   uint64_t first_packet_id = 0;
-  uint64_t last_timestamp_ns = 0;
+  float exposure = 0;
   NoiseState noise_state = NoiseState::OFF;
   uint32_t cycle_id = 0;
 };
@@ -270,8 +270,8 @@ public:
       CUDA_CHECK(cudaEventCreateWithFlags(&evtAccum_done[i], cudaEventDisableTiming));
     }
 
-    m_acc_len = cfg.integration_blocks();
-    m_continuum_block_ns = std::llround(cfg.fft_period() * 1e9);
+    m_block_ns = std::llround(cfg.fft_period() * 1e9);
+    m_window_ns = cfg.integration_window_ns();
     // result on host ring buffer
     SLOT_SIZE = m_Nfft * sizeof(float4);
     for (auto &slot : m_hring) {
@@ -354,20 +354,15 @@ public:
           }
         }
 
-        const uint64_t fft_period_ns = static_cast<uint64_t>(
-            std::llround(cfg.fft_period() * 1e9));
         const uint64_t pfb_delay_ns = pfb_group_delay_ns(
             m_num_taps, m_Nfft, cfg.sampling_rate);
-        const uint64_t integration_center_ns =
-            slot.first_timestamp_ns +
-            (slot.last_timestamp_ns - slot.first_timestamp_ns +
-             fft_period_ns) / 2;
+        const uint64_t integration_center_ns = slot.first_timestamp_ns + m_window_ns / 2;
         const uint64_t compensated_center_ns =
             compensate_delay_ns(integration_center_ns, pfb_delay_ns);
         if(cfg.observation_mode == ObservationMode::SPECTRAL) {
           for (size_t i = 0; i < m_config->windows.size(); i++) {
             size_t start_idx = m_config->windows[i]->start_idx;
-            // Use the midpoint of the accumulated FFT intervals.
+            m_config->windows[i]->header.exposure = slot.exposure;
             m_config->windows[i]->header.timestamp_ns =
                 compensated_center_ns;
             m_config->windows[i]->header.integration_start_ns =
@@ -393,6 +388,7 @@ public:
           }
       }
       if( cfg.observation_mode == ObservationMode::CONTINUUM) {
+            m_config->windows[0]->header.exposure = slot.exposure;
             m_config->windows[0]->header.timestamp_ns =
                 compensated_center_ns;
             m_config->windows[0]->header.integration_start_ns =
@@ -660,14 +656,6 @@ public:
       CUDA_CHECK(cudaMemsetAsync(noise_on ? d_sumPower_ON : d_sumPower_OFF,
                                 0, sizeof(float), sD2H));
     }
-    if (noise_on) {
-      m_acc_on_id = 0;
-      m_acc_on_first_timestamp_ns = 0;
-    } else {
-      m_acc_off_id = 0;
-      m_acc_off_first_timestamp_ns = 0;
-    }
-    if (!cfg.cal_mode) m_acc_id = 0;
     return true;
   }
 
@@ -681,230 +669,82 @@ public:
   }
 
 private:
-  // The VDIF grid advances even when a batch never reaches the GPU.
-  // m_acc_id counts PFB outputs, including those with zero-padded inputs.
-  void accumulate_continuum(int grid, int threads) {
-    const uint64_t block = m_next_batch_id - 1;
-    const uint64_t window = block / m_acc_len;
-    const uint64_t offset = block % m_acc_len;
-    if (!m_continuum_started) {
-      if (!m_current_pfb_output_valid || offset != 0) return;
-      m_continuum_started = true;
-      m_continuum_window = window;
-    }
-    if (window < m_continuum_window) return;
-    if (window > m_continuum_window) {
-      // A dropped batch may have contained the final block of a window.
-      finish_continuum();
-      if (window > m_continuum_window) {
-        m_incomplete_windows += window - m_continuum_window;
-        m_empty_windows += window - m_continuum_window;
-        m_continuum_window = window;
-      }
-    }
-    if (m_current_pfb_output_valid) {
-      if (m_acc_id == 0) {
-        const auto &cfg = GlobalConfig::getInstance();
-        m_acc_off_first_timestamp_ns = m_timestamp_ns - offset * m_continuum_block_ns;
-        m_acc_off_first_packet_id = m_input_packet_id - offset * cfg.batchsize();
-      }
-      continuum_power_accumulate<<<grid, threads, 0, sD2H>>>(
-          m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, d_sumPower_OFF);
-      CUDA_CHECK(cudaGetLastError());
-      ++m_acc_id;
-    }
-    if (offset + 1 == m_acc_len) finish_continuum();
-  }
+  void publish_state(bool on) {
+    auto &count = m_counts[on];
+    if (!count) return;
+    const float exposure = static_cast<float>(count * m_block_ns / 1e9);
+    count = 0;
+    if (discard_if_result_ring_full(on)) return;
 
-  void finish_continuum() {
-    const uint64_t window = m_continuum_window++;
-    if (m_acc_id != m_acc_len) {
-      if (m_acc_id == 0) ++m_empty_windows;
-      ++m_incomplete_windows;
-      if ((m_incomplete_windows & (m_incomplete_windows - 1)) == 0)
-        GlobalConfig::getInstance().logger_->warn(
-            "Subband {} continuum window {} valid={}/{} incomplete={} empty={}",
-            m_subband_id, window, m_acc_id, m_acc_len, m_incomplete_windows, m_empty_windows);
-    }
-    if (m_acc_id == 0 || discard_if_result_ring_full(false)) return;
     auto &slot = m_hring[m_hhead];
-    slot.first_timestamp_ns = m_acc_off_first_timestamp_ns;
-    slot.first_packet_id = m_acc_off_first_packet_id;
-    slot.last_timestamp_ns = slot.first_timestamp_ns + (m_acc_len - 1) * m_continuum_block_ns;
-    slot.noise_state = NoiseState::OFF;
-    CUDA_CHECK(cudaMemcpyAsync(&slot.sumPower, d_sumPower_OFF, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
+    slot.first_timestamp_ns = m_window_start_ns;
+    slot.first_packet_id = m_first_packet[on];
+    slot.exposure = exposure;
+    slot.noise_state = on ? NoiseState::ON : NoiseState::OFF;
+    const bool spectral = GlobalConfig::getInstance().observation_mode == ObservationMode::SPECTRAL;
+    if (spectral) {
+      auto *acc = on ? m_acc_stokes_ON : m_acc_stokes_OFF;
+      CUDA_CHECK(cudaMemcpyAsync(slot.data, acc, SLOT_SIZE, cudaMemcpyDeviceToHost, sD2H));
+      CUDA_CHECK(cudaMemsetAsync(acc, 0, SLOT_SIZE, sD2H));
+    } else {
+      auto *acc = on ? d_sumPower_ON : d_sumPower_OFF;
+      CUDA_CHECK(cudaMemcpyAsync(&slot.sumPower, acc, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
+      CUDA_CHECK(cudaMemsetAsync(acc, 0, sizeof(float), sD2H));
+    }
     CUDA_CHECK(cudaEventRecord(slot.event, sD2H));
-    CUDA_CHECK(cudaMemsetAsync(d_sumPower_OFF, 0, sizeof(float), sD2H));
     CUDA_CHECK(cudaEventSynchronize(slot.event));
-    m_acc_id = 0;
     slot.used.store(true, std::memory_order_release);
     m_hhead = (m_hhead + 1) % NUM_SLOTS;
   }
 
+  void finish_window() {
+    publish_state(true);
+    publish_state(false);
+  }
+
   void accumulate_current_fft() {
     auto &cfg = GlobalConfig::getInstance();
-
-    int blockSize = 256;
-    int gridSize = (m_Nfft + blockSize - 1) / blockSize;
-
     CUDA_CHECK(cudaStreamWaitEvent(sD2H, evtPFBA_done[m_pipeline_slot], 0));
     CUDA_CHECK(cudaStreamWaitEvent(sD2H, evtPFBB_done[m_pipeline_slot], 0));
-    if (!cfg.cal_mode && cfg.observation_mode == ObservationMode::CONTINUUM) {
-      accumulate_continuum(gridSize, blockSize);
-      return;
+
+    // Assign whole FFTs by their VDIF start. Never round the window period
+    // to a block count: e.g. four 1 s windows contain 15625 blocks.
+    const uint64_t elapsed = m_input_packet_id * (1000000000ULL / VDIF::FRAMES_PER_SECOND);
+    const uint64_t phase = elapsed % m_window_ns;
+    const uint64_t start = m_timestamp_ns - phase;
+    if (!m_started) {
+      if (!m_current_pfb_output_valid || phase >= m_block_ns) return;
+      m_started = true;
+      m_window_start_ns = start;
     }
-    if (!m_current_pfb_output_valid) {
-      if (!m_accumulators_reset_for_gap) {
-        if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-          CUDA_CHECK(cudaMemsetAsync(m_acc_stokes_ON, 0,
-                          m_Nfft * sizeof(float4), sD2H));
-          CUDA_CHECK(cudaMemsetAsync(m_acc_stokes_OFF, 0,
-                          m_Nfft * sizeof(float4), sD2H));
-        } else {
-          CUDA_CHECK(cudaMemsetAsync(d_sumPower_ON, 0, sizeof(float), sD2H));
-          CUDA_CHECK(cudaMemsetAsync(d_sumPower_OFF, 0, sizeof(float), sD2H));
-        }
-        m_acc_id = 0;
-        m_acc_on_id = 0;
-        m_acc_off_id = 0;
-        m_acc_on_first_timestamp_ns = 0;
-        m_acc_off_first_timestamp_ns = 0;
-        m_accumulators_reset_for_gap = true;
-      }
-      return;
+    if (start < m_window_start_ns) return;
+    if (start > m_window_start_ns) {
+      // A queue gap can skip the closing block, even across several windows.
+      finish_window();
+      m_window_start_ns = start;
     }
-    m_accumulators_reset_for_gap = false;
-    if (cfg.cal_mode) {
-      if (!m_noise_output_valid) return;
-      if( is_noise_blank(m_timestamp_ns)) return;
-      /*
-       * Accumulate noise-source ON samples.
-       */
-      if (m_noise_state == NoiseState::ON) {
-        if(m_acc_on_id == 0)
-        {
-          m_acc_on_first_timestamp_ns = m_timestamp_ns;
-          m_acc_on_first_packet_id = m_input_packet_id;
-        }
-        m_acc_on_id++;
-        if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-          stokes_IQUV_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, m_acc_stokes_ON);
-          CUDA_CHECK(cudaGetLastError());
-        }
-        if (cfg.observation_mode == ObservationMode::CONTINUUM) {
-          continuum_power_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, d_sumPower_ON);
-          CUDA_CHECK(cudaGetLastError());
-        }
 
-        /*
-         * Publish after one full ON integration.
-         */
-        if (m_acc_on_id >= m_acc_len) {
-          if (discard_if_result_ring_full(true)) return;
-          m_hring[m_hhead].first_timestamp_ns =
-              m_acc_on_first_timestamp_ns;
-          m_hring[m_hhead].first_packet_id = m_acc_on_first_packet_id;
-          m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
-          if(cfg.observation_mode == ObservationMode::SPECTRAL)
-          CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_ON, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
-          if(cfg.observation_mode == ObservationMode::CONTINUUM)
-          CUDA_CHECK(cudaMemcpyAsync(&m_hring[m_hhead].sumPower, d_sumPower_ON, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
-          m_hring[m_hhead].noise_state = NoiseState::ON;
-
-          // Publish the host slot only after its asynchronous D2H copy has
-          // completed. The result sender therefore never needs a CUDA
-          // context and only consumes immutable host memory.
-          CUDA_CHECK(cudaEventRecord(m_hring[m_hhead].event, sD2H));
-          CUDA_CHECK(cudaEventSynchronize(m_hring[m_hhead].event));
-          m_hring[m_hhead].used.store(true, std::memory_order_release);
-
-          CUDA_CHECK(cudaMemsetAsync(m_acc_stokes_ON, 0, m_Nfft * sizeof(float4), sD2H));
-          CUDA_CHECK(cudaMemsetAsync(d_sumPower_ON, 0, sizeof(float), sD2H));
-
-          m_acc_on_id = 0;
-          m_acc_on_first_timestamp_ns = 0;
-
-          m_hhead = (m_hhead + 1) % NUM_SLOTS;
-        }
-      }
-
-      /*
-       * Accumulate noise-source OFF samples.
-       */
-      else {
-        if(m_acc_off_id == 0)
-        {
-          m_acc_off_first_timestamp_ns = m_timestamp_ns;
-          m_acc_off_first_packet_id = m_input_packet_id;
-        }
-        m_acc_off_id++;
-        if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-          stokes_IQUV_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, m_acc_stokes_OFF);
-          CUDA_CHECK(cudaGetLastError());
-        }
-        if (cfg.observation_mode == ObservationMode::CONTINUUM) {
-          continuum_power_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, d_sumPower_OFF);
-          CUDA_CHECK(cudaGetLastError());
-        }
-        
-        /*
-         * Publish after one full OFF integration.
-         */
-        if (m_acc_off_id >= m_acc_len) {
-          if (discard_if_result_ring_full(false)) return;
-          m_hring[m_hhead].first_timestamp_ns =
-              m_acc_off_first_timestamp_ns;
-          m_hring[m_hhead].first_packet_id = m_acc_off_first_packet_id;
-          m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
-
-          if(cfg.observation_mode == ObservationMode::SPECTRAL)
-          CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_OFF, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
-          if(cfg.observation_mode == ObservationMode::CONTINUUM)
-          CUDA_CHECK(cudaMemcpyAsync(&m_hring[m_hhead].sumPower, d_sumPower_OFF, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
-
-          m_hring[m_hhead].noise_state = NoiseState::OFF;
-
-          // See the ON path above: CUDA completion belongs to this GPU worker.
-          CUDA_CHECK(cudaEventRecord(m_hring[m_hhead].event, sD2H));
-          CUDA_CHECK(cudaEventSynchronize(m_hring[m_hhead].event));
-          m_hring[m_hhead].used.store(true, std::memory_order_release);
-
-          CUDA_CHECK(cudaMemsetAsync(m_acc_stokes_OFF, 0, m_Nfft * sizeof(float4), sD2H));
-          CUDA_CHECK(cudaMemsetAsync(d_sumPower_OFF, 0, sizeof(float), sD2H));
-
-          m_acc_off_id = 0;
-          m_acc_off_first_timestamp_ns = 0;
-
-          m_hhead = (m_hhead + 1) % NUM_SLOTS;
-        }
-      }
-    } else {
-      if (m_acc_id == 0) {
-        m_acc_off_first_timestamp_ns = m_timestamp_ns;
-        m_acc_off_first_packet_id = m_input_packet_id;
-      }
-      m_acc_id++;
+    if (m_current_pfb_output_valid &&
+        (!cfg.cal_mode || (m_noise_output_valid && !is_noise_blank(m_timestamp_ns)))) {
+      const bool on = cfg.cal_mode && m_noise_state == NoiseState::ON;
+      if (m_counts[on]++ == 0) m_first_packet[on] = m_input_packet_id;
+      constexpr int threads = 256;
+      const int grid = (m_Nfft + threads - 1) / threads;
+      auto *a = m_ffted_bufsA[m_pipeline_slot];
+      auto *b = m_ffted_bufsB[m_pipeline_slot];
       if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-        stokes_IQUV_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, m_acc_stokes_OFF);
-        CUDA_CHECK(cudaGetLastError());
+        stokes_IQUV_accumulate<<<grid, threads, 0, sD2H>>>(
+            a, b, m_Nfft, on ? m_acc_stokes_ON : m_acc_stokes_OFF);
+      } else {
+        continuum_power_accumulate<<<grid, threads, 0, sD2H>>>(
+            a, b, m_Nfft, on ? d_sumPower_ON : d_sumPower_OFF);
       }
-      if (m_acc_id >= m_acc_len) {
-        if (discard_if_result_ring_full(false)) return;
-        m_hring[m_hhead].first_timestamp_ns = m_acc_off_first_timestamp_ns;
-        m_hring[m_hhead].first_packet_id = m_acc_off_first_packet_id;
-        m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
-        CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_OFF, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
-        m_hring[m_hhead].noise_state = NoiseState::OFF;
-
-        // Complete D2H on the GPU worker before exposing this host slot.
-        CUDA_CHECK(cudaEventRecord(m_hring[m_hhead].event, sD2H));
-        CUDA_CHECK(cudaEventSynchronize(m_hring[m_hhead].event));
-        m_acc_id = 0;
-        m_hring[m_hhead].used.store(true, std::memory_order_release);
-        CUDA_CHECK(cudaMemsetAsync(d_sumPower_OFF,0,sizeof(float),sD2H));
-        CUDA_CHECK(cudaMemsetAsync(m_acc_stokes_OFF, 0, m_Nfft * sizeof(float4), sD2H));
-        m_hhead = (m_hhead + 1) % NUM_SLOTS;
-      }
+      CUDA_CHECK(cudaGetLastError());
+    }
+    // Close even if the last block was blanked or invalid.
+    if (phase + m_block_ns >= m_window_ns) {
+      finish_window();
+      m_window_start_ns += m_window_ns;
     }
   }
 
@@ -957,13 +797,12 @@ private:
   // stockes and ACC
   float4 *m_acc_stokes_ON;
   float4 *m_acc_stokes_OFF;
-  u_int m_acc_len;
-  u_int m_acc_id = 0;
-  bool m_continuum_started = false;
-  uint64_t m_continuum_window = 0;
-  uint64_t m_continuum_block_ns = 0;
-  uint64_t m_incomplete_windows = 0;
-  uint64_t m_empty_windows = 0;
+  uint64_t m_block_ns = 0;
+  uint64_t m_window_ns = 0;
+  uint64_t m_window_start_ns = 0;
+  bool m_started = false;
+  std::array<uint64_t, 2> m_counts{};
+  std::array<uint64_t, 2> m_first_packet{};
   // result buffer
   static constexpr int NUM_SLOTS = 16;
   size_t SLOT_SIZE = 0; // Bytes per host result slot
@@ -973,20 +812,13 @@ private:
   uint64_t m_timestamp_ns = 0;
   uint64_t m_input_packet_id = 0;
   uint64_t m_next_batch_id = 0;
-  uint64_t m_acc_on_first_packet_id = 0;
-  uint64_t m_acc_off_first_packet_id = 0;
   NoiseState m_noise_state = NoiseState::OFF;
   uint64_t m_noise_cycle_start_ns = 0;
   NoiseState m_last_input_noise_state = NoiseState::OFF;
   size_t m_noise_uniform_blocks = 0;
   bool m_noise_output_valid = false;
-  uint32_t m_acc_on_id = 0;
-  uint32_t m_acc_off_id = 0;
-  uint64_t m_acc_on_first_timestamp_ns = 0;
-  uint64_t m_acc_off_first_timestamp_ns = 0;
   size_t m_pfb_invalid_blocks_remaining = m_num_taps - 1;
   bool m_current_pfb_output_valid = false;
-  bool m_accumulators_reset_for_gap = false;
   uint64_t m_invalid_input_blocks = 0;
   uint64_t m_input_queue_high_checks = 0;
   uint64_t m_result_ring_drops = 0;

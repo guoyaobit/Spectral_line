@@ -325,8 +325,10 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   FFT. Changing spectral windows has no effect on continuum integration.
 - Modes 1 and 2 use `gpu_id` and `port` for each enabled slot and ignore baseband settings.
   `integration_t` accepts fractional seconds and must be finite and positive.
-  The duration is rounded down to complete FFT intervals, with at least one
-  interval; requests exceeding the supported integer FFT count are rejected.
+  The window is rounded to nanoseconds with a minimum of one FFT interval.
+  Each FFT belongs to the window containing its VDIF start. CAL ON and OFF
+  share window timestamps and report separate exposures. Upgrade Recorder
+  before starting senders. Use identical window settings on all nodes.
 - With `cal_mode: false`, the receiver ignores the entire `noise_source` section.
 - `noise_source.period_ms`, `duty_cycle` and `transition_blank_ms`: accept
   fractional values. Time values must be finite and fit integer nanoseconds;
