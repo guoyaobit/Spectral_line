@@ -271,6 +271,7 @@ public:
     }
 
     m_acc_len = cfg.integration_blocks();
+    m_continuum_block_ns = std::llround(cfg.fft_period() * 1e9);
     // result on host ring buffer
     SLOT_SIZE = m_Nfft * sizeof(float4);
     for (auto &slot : m_hring) {
@@ -532,17 +533,29 @@ public:
       alignment_gap = true;
     m_next_batch_id = readblockA->batch_id + 1;
     m_input_packet_id = readblockA->batch_id * readblockA->count;
-    const bool input_valid =
-        !alignment_gap &&
-        readblockA->valid && readblockB->valid;
-    if (!input_valid) {
-      memset(readblockA->buffer, 0, m_Nfft * 2);
-      memset(readblockB->buffer, 0, m_Nfft * 2);
+    const bool input_valid = !alignment_gap && readblockA->header_valid &&
+                             readblockB->header_valid;
+    if (!input_valid || !readblockA->valid || !readblockB->valid) {
+      // Offset binary 0x80 decodes to zero. Never erase the received
+      // polarization or reuse a missing frame's previous pool contents.
+      const auto pad_missing = [this, &cfg](PacketBatch &batch, const PacketBatch &peer) {
+        if (batch.valid) return;
+        for (int i = 0; i < batch.count; ++i) {
+          const uint64_t id = m_input_packet_id + i;
+          if (batch.pkt_id[i] == id) continue;
+          memset(batch.buffer[i].payload, 0x80, sizeof(batch.buffer[i].payload));
+          // A shared CAL state is known only with a matching VDIF frame.
+          if (cfg.cal_mode)
+            batch.noise_state[i] = peer.pkt_id[i] == id ? peer.noise_state[i] : 0xff;
+        }
+      };
+      pad_missing(*readblockA, *readblockB);
+      pad_missing(*readblockB, *readblockA);
       ++m_invalid_input_blocks;
       if ((m_invalid_input_blocks & (m_invalid_input_blocks - 1)) == 0) {
         cfg.logger_->warn(
-            "Subband {} invalid FFT input: seconds {}, frame {}, "
-            "A {}/{}, B {}/{}, alignment gap {}, total invalid blocks {}",
+            "Subband {} incomplete FFT input: seconds {}, frame {}, "
+            "A {}/{}, B {}/{}, alignment gap {}, total incomplete blocks {}",
             m_subband_id, m_input_packet_id / VDIF::FRAMES_PER_SECOND,
             m_input_packet_id % VDIF::FRAMES_PER_SECOND,
             readblockA->received_count, readblockA->count,
@@ -668,6 +681,66 @@ public:
   }
 
 private:
+  // The VDIF grid advances even when a batch never reaches the GPU.
+  // m_acc_id counts PFB outputs, including those with zero-padded inputs.
+  void accumulate_continuum(int grid, int threads) {
+    const uint64_t block = m_next_batch_id - 1;
+    const uint64_t window = block / m_acc_len;
+    const uint64_t offset = block % m_acc_len;
+    if (!m_continuum_started) {
+      if (!m_current_pfb_output_valid || offset != 0) return;
+      m_continuum_started = true;
+      m_continuum_window = window;
+    }
+    if (window < m_continuum_window) return;
+    if (window > m_continuum_window) {
+      // A dropped batch may have contained the final block of a window.
+      finish_continuum();
+      if (window > m_continuum_window) {
+        m_incomplete_windows += window - m_continuum_window;
+        m_empty_windows += window - m_continuum_window;
+        m_continuum_window = window;
+      }
+    }
+    if (m_current_pfb_output_valid) {
+      if (m_acc_id == 0) {
+        const auto &cfg = GlobalConfig::getInstance();
+        m_acc_off_first_timestamp_ns = m_timestamp_ns - offset * m_continuum_block_ns;
+        m_acc_off_first_packet_id = m_input_packet_id - offset * cfg.batchsize();
+      }
+      continuum_power_accumulate<<<grid, threads, 0, sD2H>>>(
+          m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, d_sumPower_OFF);
+      CUDA_CHECK(cudaGetLastError());
+      ++m_acc_id;
+    }
+    if (offset + 1 == m_acc_len) finish_continuum();
+  }
+
+  void finish_continuum() {
+    const uint64_t window = m_continuum_window++;
+    if (m_acc_id != m_acc_len) {
+      if (m_acc_id == 0) ++m_empty_windows;
+      ++m_incomplete_windows;
+      if ((m_incomplete_windows & (m_incomplete_windows - 1)) == 0)
+        GlobalConfig::getInstance().logger_->warn(
+            "Subband {} continuum window {} valid={}/{} incomplete={} empty={}",
+            m_subband_id, window, m_acc_id, m_acc_len, m_incomplete_windows, m_empty_windows);
+    }
+    if (m_acc_id == 0 || discard_if_result_ring_full(false)) return;
+    auto &slot = m_hring[m_hhead];
+    slot.first_timestamp_ns = m_acc_off_first_timestamp_ns;
+    slot.first_packet_id = m_acc_off_first_packet_id;
+    slot.last_timestamp_ns = slot.first_timestamp_ns + (m_acc_len - 1) * m_continuum_block_ns;
+    slot.noise_state = NoiseState::OFF;
+    CUDA_CHECK(cudaMemcpyAsync(&slot.sumPower, d_sumPower_OFF, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
+    CUDA_CHECK(cudaEventRecord(slot.event, sD2H));
+    CUDA_CHECK(cudaMemsetAsync(d_sumPower_OFF, 0, sizeof(float), sD2H));
+    CUDA_CHECK(cudaEventSynchronize(slot.event));
+    m_acc_id = 0;
+    slot.used.store(true, std::memory_order_release);
+    m_hhead = (m_hhead + 1) % NUM_SLOTS;
+  }
+
   void accumulate_current_fft() {
     auto &cfg = GlobalConfig::getInstance();
 
@@ -676,6 +749,10 @@ private:
 
     CUDA_CHECK(cudaStreamWaitEvent(sD2H, evtPFBA_done[m_pipeline_slot], 0));
     CUDA_CHECK(cudaStreamWaitEvent(sD2H, evtPFBB_done[m_pipeline_slot], 0));
+    if (!cfg.cal_mode && cfg.observation_mode == ObservationMode::CONTINUUM) {
+      accumulate_continuum(gridSize, blockSize);
+      return;
+    }
     if (!m_current_pfb_output_valid) {
       if (!m_accumulators_reset_for_gap) {
         if (cfg.observation_mode == ObservationMode::SPECTRAL) {
@@ -802,9 +879,7 @@ private:
         }
       }
     } else {
-      // no cal mode, just accumulate
-      if(m_acc_id == 0)
-      {
+      if (m_acc_id == 0) {
         m_acc_off_first_timestamp_ns = m_timestamp_ns;
         m_acc_off_first_packet_id = m_input_packet_id;
       }
@@ -813,19 +888,12 @@ private:
         stokes_IQUV_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, m_acc_stokes_OFF);
         CUDA_CHECK(cudaGetLastError());
       }
-      if (cfg.observation_mode == ObservationMode::CONTINUUM) {
-        continuum_power_accumulate<<<gridSize, blockSize, 0, sD2H>>>(m_ffted_bufsA[m_pipeline_slot], m_ffted_bufsB[m_pipeline_slot], m_Nfft, d_sumPower_OFF);
-        CUDA_CHECK(cudaGetLastError());
-      }
       if (m_acc_id >= m_acc_len) {
         if (discard_if_result_ring_full(false)) return;
         m_hring[m_hhead].first_timestamp_ns = m_acc_off_first_timestamp_ns;
         m_hring[m_hhead].first_packet_id = m_acc_off_first_packet_id;
         m_hring[m_hhead].last_timestamp_ns = m_timestamp_ns;
-        if(cfg.observation_mode == ObservationMode::SPECTRAL)
         CUDA_CHECK(cudaMemcpyAsync(m_hring[m_hhead].data, m_acc_stokes_OFF, m_Nfft * sizeof(float4), cudaMemcpyDeviceToHost, sD2H));
-        if(cfg.observation_mode == ObservationMode::CONTINUUM)
-        CUDA_CHECK(cudaMemcpyAsync(&m_hring[m_hhead].sumPower, d_sumPower_OFF, sizeof(float), cudaMemcpyDeviceToHost, sD2H));
         m_hring[m_hhead].noise_state = NoiseState::OFF;
 
         // Complete D2H on the GPU worker before exposing this host slot.
@@ -891,6 +959,11 @@ private:
   float4 *m_acc_stokes_OFF;
   u_int m_acc_len;
   u_int m_acc_id = 0;
+  bool m_continuum_started = false;
+  uint64_t m_continuum_window = 0;
+  uint64_t m_continuum_block_ns = 0;
+  uint64_t m_incomplete_windows = 0;
+  uint64_t m_empty_windows = 0;
   // result buffer
   static constexpr int NUM_SLOTS = 16;
   size_t SLOT_SIZE = 0; // Bytes per host result slot
