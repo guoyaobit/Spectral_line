@@ -131,7 +131,7 @@ int main() {
     });
     lock.unlock();
     if (!stop_requested.load(std::memory_order_relaxed)) {
-      cfg.logger_->info("All subband threads are ready");
+      cfg.logger_->info("Subband initialization complete; starting DPDK");
       receiver = std::async(std::launch::async, dpdk);
       // Watch from main, never the RX or disk writer threads. A completed
       // receiver wakes wait_for immediately, including during SIGTERM.

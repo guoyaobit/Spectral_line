@@ -37,6 +37,14 @@ Logging policies, Avahi, network settings and kernel tuning are unchanged.
 
 ## Scope and assumptions
 
+Before enabling FPGA transmission, wait for one
+`FPGA_RX_READY ServerID=0 Observation_ID=20261218141843 RX_queues=16`
+message from each participating receiver for the current service invocation.
+The values shown are examples. Manual runs without an ID use `manual`.
+The marker means both DPDK ports and flow rules are configured and all
+enabled RX workers have reached their polling loops. It does not confirm
+physical link status or Recorder readiness. Skipped nodes emit no marker.
+
 The original [server/subband allocation workbook](数据分配新.xlsx) is included
 unchanged. The static YAML files follow its `服务器角度` sheet:
 

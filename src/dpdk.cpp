@@ -4,6 +4,7 @@
 
 #include <Globalcfg.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <rte_ip.h>
 #include <rte_lcore.h>
 #include <rte_mbuf.h>
+#include <rte_pause.h>
 #include <rte_udp.h>
 #include <sched.h>
 #include <sstream>
@@ -49,6 +51,7 @@ struct lcore_param {
   uint16_t lcore_id;
   uint16_t dest_port;
   uint16_t ring_id;
+  std::atomic<size_t> *ready_count = nullptr;
 };
 
 static struct rte_flow *create_udp_dst_flow(uint16_t port_id, uint16_t dst_port,
@@ -391,6 +394,8 @@ static int recv2mem(void *args) {
   int monitor_fd = -1;
   uint8_t *monitor_ptr = nullptr;
   uint32_t latest_monitor_second = 0;
+  // Publish RX initialization once, before polling even if the FPGA is idle.
+  param->ready_count->fetch_add(1, std::memory_order_release);
   while (!stop_requested.load(std::memory_order_relaxed)) {
     /*
      * =========================================================
@@ -884,10 +889,14 @@ int dpdk() {
   cfg.logger_->info("DPDK enabled lcores: {}, main lcore: {}",
                     rte_lcore_count(), rte_get_main_lcore());
 
+  std::atomic<size_t> ready_count{0};
+  size_t enabled_queues = 0;
   for (size_t i = 0; i < lcore_params.size(); ++i) {
     const size_t subband_index = i / 2; // Two queues per subband
     int launch_result = 0;
     if (cfg.subbands[subband_index]->enable) {
+      lcore_params[i].ready_count = &ready_count;
+      ++enabled_queues;
       launch_result = rte_eal_remote_launch(
           recv2mem, &lcore_params[i], lcore_params[i].lcore_id);
     } else {
@@ -915,6 +924,17 @@ int dpdk() {
     cfg.logger_->debug("Launched DPDK worker: port {}, queue {}, lcore {}",
                        lcore_params[i].port_id, lcore_params[i].queue_id,
                        lcore_params[i].lcore_id);
+  }
+  // Observe each enabled worker's release before notifying the controller.
+  while (ready_count.load(std::memory_order_acquire) < enabled_queues &&
+         !stop_requested.load(std::memory_order_relaxed))
+    rte_pause();
+  if (enabled_queues && !stop_requested.load(std::memory_order_relaxed) &&
+      !cfg.baseband_failed.load(std::memory_order_relaxed)) {
+    cfg.logger_->info("FPGA_RX_READY ServerID={} Observation_ID={} RX_queues={}",
+                      cfg.ServerID, cfg.Observation_ID.empty() ? "manual" : cfg.Observation_ID,
+                      enabled_queues);
+    cfg.logger_->flush();
   }
   rte_eal_mp_wait_lcore();
   return 0;
