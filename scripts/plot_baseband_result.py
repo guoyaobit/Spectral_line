@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot the first recorded frame of each current VDIF file in an observation.
+"""Plot the first recorded frame of each VDIF volume 0000 in an observation.
 
 The recorder already converted FPGA offset-binary Q,I to two's-complement
 I,Q. Historical Q,I recordings require plot_old_vdif_spectrum.py.
@@ -185,9 +185,13 @@ def main():
     directory = observation_directory(parser, args)
     tasks = []
     for path in observation_files(parser, directory, "**/*.vdif"):
+        if not path.stem.endswith(("_0000", "_part0000")):
+            continue
         relative = path.relative_to(directory)
         output = directory / "baseband_plots" / relative.with_suffix(".png")
         tasks.append((path, output.relative_to(directory), output))
+    if not tasks:
+        parser.error(f"no VDIF volume 0000 in {directory}")
     plots = render_plots(parser, render_baseband, tasks)
     print(json.dumps({"observation_id": args.observation_id, "plots": plots}, ensure_ascii=False))
 

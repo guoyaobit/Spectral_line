@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print current recorder VDIF frame headers as JSON lines.
+"""Write one .vdif.json per volume and print one JSON line per file.
 
 Frame stepping includes the 32-byte header in the length from Word 2.
 Historical payload-only lengths would place the next read 32 bytes early.
@@ -11,6 +11,7 @@ import dataclasses
 import struct
 from dataclasses import asdict
 import json
+import tempfile
 from pathlib import Path
 
 
@@ -79,23 +80,21 @@ def parse_vdif_header(data: bytes) -> VdifHeader:
     )
 
 
-def first_parts(paths):
-    first = {}
-    for path in paths:
-        match = re.fullmatch(
-            r"(.+MHz_sb\d+_[AB][XY])_(\d{4,})|(.+_sb\d+_[AB]_[XY])_part(\d{4,})",
-            path.stem,
-        )
-        if match:
-            current, current_part, legacy, legacy_part = match.groups()
-            key = path.parent, current or legacy
-            part = int(current_part or legacy_part)
-        else:
-            key = path.parent, path.name
-            part = 0
-        if key not in first or part < first[key][0]:
-            first[key] = part, path
-    return sorted(path for _, path in first.values())
+def export_header(path, directory, data):
+    data["file"] = path.relative_to(directory).as_posix() if directory else path.name
+    output = path.with_name(path.name + ".json")
+    line = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(line + "\n")
+            stream.close()
+            tmp.replace(output)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    print(line)
 
 
 def main():
@@ -103,8 +102,7 @@ def main():
     parser.add_argument("file", type=Path, nargs="?")
     add_observation_arguments(parser)
     parser.add_argument("--count", type=int, default=1)
-    parser.add_argument("--all-parts", action="store_true",
-                        help="Read every VDIF part in observation mode")
+    parser.add_argument("--all-parts", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
@@ -114,16 +112,13 @@ def main():
     if args.observation_id is not None:
         directory = observation_directory(parser, args)
         paths = observation_files(parser, directory, "**/*.vdif")
-        if not args.all_parts:
-            paths = first_parts(paths)
     else:
         paths = [args.file]
     for path in paths:
         try:
-            for frame in read_headers(path, args.count):
-                if directory is not None:
-                    frame["file"] = path.relative_to(directory).as_posix()
-                print(json.dumps(frame))
+            frames = read_headers(path, args.count)
+            data = next(frames) if args.count == 1 else {"frames": list(frames)}
+            export_header(path, directory, data)
         except (OSError, ValueError) as exc:
             parser.error(f"{path}: {exc}")
 
