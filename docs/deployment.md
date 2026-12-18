@@ -1,5 +1,40 @@
 # Deployment guide
 
+## Local deployment on a compute node
+
+Run from this checkout on Debian or Ubuntu between observations. Stop
+any manually started receiver first. Use root or a sudo-capable account.
+Deployment targets only this host. No SSH, Ansible inventory or new service
+account is required. Existing CUDA and DPDK installations are reused. Missing
+toolkits are requested from configured APT repositories. CUDA must support sm_86.
+
+```sh
+bash deploy_local.sh
+```
+
+Use `bash deploy_local.sh --skip-deps` only when system dependencies and the monitor
+virtual environment are already installed.
+The script builds and tests before stopping the installed service. It installs
+the executable and FITS template under `/opt/Spectral_line`, updates the systemd
+unit and leaves the service stopped with the existing boot policy.
+Every local deployment, including `--skip-deps`, uses `config.yaml` from the
+directory where you run the command. Missing, empty or unreadable files stop
+deployment before installation. A changed installed configuration is backed
+up as `config.yaml.~1~`, `config.yaml.~2~`, etc. No hostname lookup is used.
+Run `git pull --ff-only`
+and repeat the command to upgrade. Check the installed configuration and
+data mounts before starting the receiver after Recorder is ready.
+
+```sh
+sudo systemctl start spectral-line
+sudo systemctl status spectral-line --no-pager -l
+```
+
+The script installs, enables and restarts the local monitor using the invoking
+user and primary group (the original user under sudo, root for direct root
+execution). It creates no users or groups. The receiver still runs as root.
+Logging policies, Avahi, network settings and kernel tuning are unchanged.
+
 ## Scope and assumptions
 
 The original [server/subband allocation workbook](数据分配新.xlsx) is included
