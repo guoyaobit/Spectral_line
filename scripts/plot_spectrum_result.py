@@ -53,7 +53,7 @@ def render_plots(parser, render, tasks):
         parser.error(str(exc))
 
 
-def plot_spectrum(path, row, output):
+def plot_spectrum(path, row, output, header_reader=None):
     with fits.open(path, memmap=True) as hdus:
         table = hdus["SINGLE DISH"]
         nchan, nsub, npol = (int(table.header[key]) for key in ("NCHAN", "NSUBBAND", "NPOL"))
@@ -102,6 +102,8 @@ def plot_spectrum(path, row, output):
             fig.savefig(output, dpi=150, bbox_inches="tight")
         finally:
             plt.close(fig)
+        if header_reader:
+            return header_reader(hdus)
 
 
 def render_spectrum(task):

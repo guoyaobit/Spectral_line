@@ -134,8 +134,7 @@ def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
     )
 
 
-def render_baseband(task):
-    path, relative, output = task
+def plot_baseband(path, output):
     try:
         with path.open("rb") as stream:
             header = parse_vdif_header(stream.read(VDIF_HEADER_BYTES))
@@ -173,6 +172,12 @@ def render_baseband(task):
             plt.close(fig)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
+    return header
+
+
+def render_baseband(task):
+    path, relative, output = task
+    plot_baseband(path, output)
     return relative.as_posix()
 
 

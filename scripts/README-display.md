@@ -4,7 +4,7 @@
 
 | 需要完成的操作 | 调用入口 | 成功后读取 |
 | --- | --- | --- |
-| [生成整次观测的结果图](#统一绘图) | `plot_observation.py` | 一份 JSON 清单，包含图片和对应的说明文件 |
+| [生成整次观测的结果图](#统一绘图) | `plot_observation.py` | 一份 JSON 清单，包含图片路径、说明文件路径和原始文件头 |
 | [将基带数据汇总到 STORAGE](#汇总基带数据) | `transfer_baseband.sh` | 传输日志和退出码 |
 | [读取原始文件头](#读取原始文件头) | `dump_vdif_header.py`、`dump_sdfits_header.py`、`dump_continuum_header.py` | 每个原始文件一行 JSON |
 | [单独绘图或选择谱线积分行](#单独绘图) | `plot_baseband_result.py`、`plot_spectrum_result.py`、`plot_continuum_time.py` | 一份 JSON 图片路径列表 |
@@ -17,10 +17,10 @@
 按观测编号绘图或读取文件头时，所有 Python 入口都按 `<storage-root>/<observation-id>/` 定位原始文件。
 **`--storage-root` 填写观测编号的上一级目录。** 脚本会自动拼接观测编号。
 
-| 调用参数 | STORAGE 上的观测目录 | 统一绘图输出目录 |
-| --- | --- | --- |
-| `--observation-id scan001` | `/data/scan001/` | `/data/scan001/plots/` |
-| `--storage-root /observations --observation-id scan001` | `/observations/scan001/` | `/observations/scan001/plots/` |
+| 调用参数 | STORAGE 上的观测目录 | 图片目录 | JSON 目录 |
+| --- | --- | --- | --- |
+| `--observation-id scan001` | `/data/scan001/` | `/data/scan001/plots/` | `/data/scan001/json/` |
+| `--storage-root /observations --observation-id scan001` | `/observations/scan001/` | `/observations/scan001/plots/` | `/observations/scan001/json/` |
 
 例如，原始文件为 `/observations/scan001/tp.fits`。在显控节点执行以下命令生成结果图。
 
@@ -45,23 +45,30 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_observation.py --observation-id scan001'
 ```
 
-脚本自动查找本次观测已有的数据，按文件并行绘图。只需有一种可绘制的数据。结果集中在 `/data/scan001/plots/`，原始文件名和实时监控图保持不变。
+脚本自动查找本次观测已有的数据，按文件并行绘图。只需有一种可绘制的数据。图片保存在 `plots/`，每张图的说明文件和汇总清单保存在同级的 `json/`。旧版留在 `plots/` 下的 JSON 不会自动迁移或更新。
 
 ### 读取清单并显示图片
 
-命令成功时，标准输出与 `plots/manifest.json` 内容一致。以下是只有基带数据时的示例。
+命令成功时，标准输出与 `json/manifest.json` 内容一致。显控可直接读取 `headers`，无需再次调用读头脚本。以下基带示例仅展示部分帧头字段。
 
 ```json
 {
   "observation_id": "scan001",
   "plots": ["plots/29984-30240MHz_sb00_A_X_0000.png"],
-  "metadata": ["plots/29984-30240MHz_sb00_A_X_0000.json"]
+  "metadata": ["json/29984-30240MHz_sb00_A_X_0000.json"],
+  "headers": [{
+    "file": "GPU0/29984-30240MHz_sb00_A_X_0000.vdif",
+    "frame_number": 8,
+    "bits_per_sample": 8
+  }]
 }
 ```
 
 1. 确认 SSH 退出码为 `0`，将标准输出解析为一个 JSON 对象。
-2. 按相同下标读取 `plots[i]` 和 `metadata[i]`。前者是图片，后者是这张图的说明文件。
+2. 三个数组等长。按相同下标读取图片路径 `plots[i]`、说明文件路径 `metadata[i]` 和原始文件头对象 `headers[i]`。`headers[i].file` 是原始文件的相对路径。
 3. 将相对路径拼接到观测目录。例如上图位于 `/data/scan001/plots/29984-30240MHz_sb00_A_X_0000.png`。
+
+文件头字段与[读取原始文件头](#读取原始文件头)的默认输出一致。基带只返回参与绘图的 0000 分卷首帧头。谱线和连续谱返回主头、表头、总行数和第 0 行元数据，不含 `DATA`。第 0 行仅用于展示元数据，绘图仍使用下表所列的数据范围。
 
 每次生成时最后更新清单。**只显示本次成功返回的清单中的图片**，目录中可能留有之前生成的文件。
 
@@ -79,12 +86,17 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 ### 单张图片的说明文件
 
-以下内容对应上例中的 `metadata[0]`。
+以下内容对应上例中的 `metadata[0]`。其中 `header` 与清单中的 `headers[0]` 相同，示例仅展示部分帧头字段。
 
 ```json
 {
   "observation_id": "scan001",
   "source": "GPU0/29984-30240MHz_sb00_A_X_0000.vdif",
+  "header": {
+    "file": "GPU0/29984-30240MHz_sb00_A_X_0000.vdif",
+    "frame_number": 8,
+    "bits_per_sample": 8
+  },
   "image": "plots/29984-30240MHz_sb00_A_X_0000.png",
   "type": 4,
   "mode": "baseband",
@@ -156,7 +168,7 @@ ssh -o BatchMode=yes root@192.168.10.19 \
 | `dump_sdfits_header.py` | 递归查找所有 `.sdfits` | 每个文件的主头、表头和第 0 行元数据 | `29984-30240MHz_sb00_A_w0.sdfits.json` |
 | `dump_continuum_header.py` | 观测目录下的 `tp.fits` | 主头、表头和第 0 行元数据 | `tp.fits.json` |
 
-以连续谱为例，`tp.fits.json` 保存原始文件头，`plots/tp.json` 描述图片，`plots/manifest.json` 列出本次生成的所有图片。
+以连续谱为例，统一绘图将文件头写入 `json/tp.json` 和 `json/manifest.json`。单独运行读头脚本才会在原始文件旁生成 `tp.fits.json`。
 
 ### 基带帧头
 
@@ -201,7 +213,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 ## 单独绘图
 
-只需某类图片或指定谱线积分行时，可使用以下命令。它们沿用各自的输出目录，不更新 `plots/manifest.json`。成功时返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。
+只需某类图片或指定谱线积分行时，可使用以下命令。它们沿用各自的输出目录，不更新 `json/manifest.json`。成功时返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。
 
 | 入口 | 相对于观测目录的输出示例 | 坐标 |
 | --- | --- | --- |

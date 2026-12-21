@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Render one observation into plots/ and publish manifest.json last."""
+"""Render one observation and return image paths, metadata paths and source headers."""
 
 import argparse
 import json
 import re
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
-from plot_baseband_result import render_baseband
+from dump_continuum_header import read_metadata as continuum_header
+from dump_sdfits_header import read_metadata as spectrum_header
+from plot_baseband_result import plot_baseband
 from plot_continuum_time import plot_continuum
 from plot_spectrum_result import observation_directory, plot_spectrum, render_plots
 
@@ -51,49 +54,55 @@ def sources(directory):
 
 
 def render(task):
-    path, output, info = task
+    path, output, metadata_path, info = task
     if info["type"] == 4:
-        render_baseband((path, Path(info["image"]), output))
+        header = {"offset_bytes": 0, **asdict(plot_baseband(path, output))}
     elif info["type"] == 5:
-        plot_spectrum(path, None, output)
+        header = plot_spectrum(path, None, output, spectrum_header)
     else:
-        plot_continuum(path, output)
-    output.with_suffix(".json").write_text(
+        header = plot_continuum(path, output, continuum_header)
+    header["file"] = info["source"]
+    info["header"] = header
+    metadata_path.write_text(
         json.dumps(info, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-    return info["image"]
+    return header
 
 
 def generate(parser, directory, identifier):
-    targets = {}
-    for path in sources(directory):
-        stem = path.stem
-        info = describe(path)
-        if stem in targets:
-            raise ValueError(f"duplicate {stem}.png: {targets[stem][0]} and {path}")
-        info.update(observation_id=identifier, source=path.relative_to(directory).as_posix(),
-                    image=f"plots/{stem}.png")
-        targets[stem] = (path, info)
-    if not targets:
-        raise ValueError(f"no VDIF volume 0000, SDFITS or continuum data in {directory}")
-
     output = directory / "plots"
+    metadata_dir = directory / "json"
     output.mkdir(exist_ok=True)
-    # Keep the previous results intact if any worker fails to render.
-    with tempfile.TemporaryDirectory(dir=output) as tmp:
-        stage = Path(tmp)
-        tasks = [(path, stage / (stem + ".png"), info)
-                 for stem, (path, info) in targets.items()]
-        images = render_plots(parser, render, tasks)
-        manifest = {"observation_id": identifier, "plots": images,
-                    "metadata": [f"plots/{stem}.json" for stem in targets]}
-        line = json.dumps(manifest, ensure_ascii=False)
-        index = stage / "manifest.json"
+    metadata_dir.mkdir(exist_ok=True)
+    # Stage each file on its destination filesystem and publish the manifest last.
+    with tempfile.TemporaryDirectory(dir=output) as images, \
+            tempfile.TemporaryDirectory(dir=metadata_dir) as metadata:
+        targets = {}
+        for path in sources(directory):
+            stem = path.stem
+            if stem in targets:
+                raise ValueError(f"duplicate {stem}.png: {targets[stem][0]} and {path}")
+            image = Path(images) / f"{stem}.png"
+            description = Path(metadata) / f"{stem}.json"
+            info = describe(path)
+            info.update(observation_id=identifier, source=path.relative_to(directory).as_posix(),
+                        image=f"plots/{image.name}")
+            targets[stem] = (path, image, description, info)
+        if not targets:
+            raise ValueError(f"no VDIF volume 0000, SDFITS or continuum data in {directory}")
+        tasks = targets.values()
+        manifest = {
+            "observation_id": identifier,
+            "plots": [info["image"] for _, _, _, info in tasks],
+            "metadata": [f"json/{description.name}" for _, _, description, _ in tasks],
+            "headers": render_plots(parser, render, tasks),
+        }
+        line = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
+        index = Path(metadata) / "manifest.json"
         index.write_text(line + "\n", encoding="utf-8")
-        for stem in targets:
-            for suffix in (".png", ".json"):
-                name = stem + suffix
-                (stage / name).replace(output / name)
-        index.replace(output / index.name)
+        for _, image, description, _ in tasks:
+            image.replace(output / image.name)
+            description.replace(metadata_dir / description.name)
+        index.replace(metadata_dir / index.name)
     return line
 
 
@@ -105,7 +114,7 @@ def main():
     directory = observation_directory(parser, args)
     try:
         print(generate(parser, directory, args.observation_id))
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, IndexError, TypeError) as exc:
         parser.error(str(exc))
 
 

@@ -48,30 +48,25 @@ def header_values(header):
     }
 
 
-def read_metadata(parser, path, row):
-    try:
-        with fits.open(path, memmap=True) as hdus:
-            table = hdus["CONTINUUM"]
-            count = table.header["NAXIS2"]
-            if not 0 <= row < max(count, 1):
-                parser.error(f"{path}: invalid row {row} for a table with {count} rows")
-            metadata = None
-            if count:
-                metadata = {
-                    name: json_value(table.data[name][row])
-                    for name in table.columns.names
-                    if name.upper() != "DATA"
-                }
-            result = {
-                "primary_header": header_values(hdus[0].header),
-                "table_header": header_values(table.header),
-                "row_count": count,
-                "row_index": row if count else None,
-                "row_metadata": metadata,
-            }
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-        parser.error(f"{path}: {exc}")
-    return result
+def read_metadata(hdus, row=0):
+    table = hdus["CONTINUUM"]
+    count = table.header["NAXIS2"]
+    if not 0 <= row < max(count, 1):
+        raise ValueError(f"invalid row {row} for a table with {count} rows")
+    metadata = None
+    if count:
+        metadata = {
+            name: json_value(table.data[name][row])
+            for name in table.columns.names
+            if name.upper() != "DATA"
+        }
+    return {
+        "primary_header": header_values(hdus[0].header),
+        "table_header": header_values(table.header),
+        "row_count": count,
+        "row_index": row if count else None,
+        "row_metadata": metadata,
+    }
 
 
 def export_header(path, directory, data):
@@ -106,8 +101,9 @@ def main():
     else:
         path = Path(args.fits_file)
     try:
-        export_header(path, directory, read_metadata(parser, path, args.row))
-    except (OSError, ValueError) as exc:
+        with fits.open(path, memmap=True) as hdus:
+            export_header(path, directory, read_metadata(hdus, args.row))
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         parser.error(f"{path}: {exc}")
 
 

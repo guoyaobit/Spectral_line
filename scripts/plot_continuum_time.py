@@ -36,7 +36,7 @@ def observation_files(parser, directory, pattern):
     return paths
 
 
-def plot_continuum(fits_file, output_png):
+def plot_continuum(fits_file, output_png, header_reader=None):
     with fits.open(fits_file) as hdus:
         rows = hdus["CONTINUUM"].data
         mjd = np.asarray(rows["TIME"])
@@ -52,6 +52,8 @@ def plot_continuum(fits_file, output_png):
         fig.autofmt_xdate()
         fig.savefig(output_png, dpi=150, bbox_inches="tight")
         plt.close(fig)
+        if header_reader:
+            return header_reader(hdus)
 
 
 def main():
