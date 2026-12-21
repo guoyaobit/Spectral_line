@@ -383,7 +383,7 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   automatically generated observation subdirectory. Files from both
   directories can be merged into the same node folder on the storage server.
   Filenames include the input frequency range, global subband, beam,
-  polarization, and part number, for example `384-640MHz_sb00_AX_0000.vdif`.
+  polarization, and part number, for example `384-640MHz_sb00_A_X_0000.vdif`.
   At startup and once per second the receiver checks available space per
   active disk. The estimated rate per enabled slot is
   `2 * 62500 * (32 + 8192 * Baseband_bits / 8)` bytes/s including VDIF headers.

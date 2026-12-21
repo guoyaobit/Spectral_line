@@ -52,7 +52,7 @@ private:
         const int filename_length = std::snprintf(
                 basename,
                 sizeof(basename),
-                "%s-%sMHz_sb%02u_%s%s_%04u.vdif",
+                "%s-%sMHz_sb%02u_%s_%s_%04u.vdif",
                 frequency_filename_mhz(subband.start_freq).c_str(),
                 frequency_filename_mhz(subband.end_freq).c_str(),
                 global_subband,

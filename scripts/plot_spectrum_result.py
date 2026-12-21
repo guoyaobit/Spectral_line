@@ -126,7 +126,7 @@ def main():
         relative = path.relative_to(directory)
         relative_output = relative.with_suffix(".png")
         if args.row is not None:
-            relative_output = relative_output.with_name(f"{relative_output.stem}_row{args.row}.png")
+            relative_output = Path(f"row{args.row}") / relative_output
         relative_output = Path("spectrum_plots") / relative_output
         tasks.append((path, relative_output, args.row, directory / relative_output))
     plots = render_plots(parser, render_spectrum, tasks)

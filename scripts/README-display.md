@@ -1,197 +1,224 @@
 # 显控脚本调用指南
 
-## 调用约定
+从显控节点通过 SSH 调用 STORAGE（`192.168.10.19`）上的脚本。下文使用观测编号 `scan001`，调用时替换为实际的 `Observation_ID`。文件路径均指 STORAGE 上的路径。
 
-所有示例均从显控节点发起，经 SSH 在 STORAGE（`192.168.10.19`）执行。基带汇总使用 `root`，其他示例使用 `manager`。
-脚本目录为 `/opt/Spectral_line_tools/`。查询和绘图读取 STORAGE 上的文件，
-生成的图片也留在 STORAGE。基带汇总的源文件位于 GPU 节点。
-
-| 参数或约定 | 含义 |
-| --- | --- |
-| `--observation-id scan001` | 指定录制时使用的 `Observation_ID`。示例中统一用 `scan001`。 |
-| `--storage-root <目录>` | Python 脚本的数据根目录，默认 `/data`。观测目录为 `<根目录>/<Observation_ID>/`。 |
-| 退出码 | 通过 SSH 调用时，`0` 表示远程命令成功，`255` 通常表示 SSH 连接或认证失败。其余非零值按命令失败处理，查看标准错误和执行日志。批量任务失败时，部分文件可能已经落盘。 |
-| 标准输出 | 基带汇总输出执行日志。查询和绘图的 JSON 格式见各节。若退出码非零，标准输出可能不完整，不能作为成功结果使用。 |
-
-观测编号只允许 1–64 个 ASCII 字母、数字、点、下划线和连字符，且不能是 `.` 或 `..`。显控通过 SSH 拼接命令时，应在本地校验观测编号和数值参数。
-
-| 操作 | 脚本 | 结果 |
+| 需要完成的操作 | 调用入口 | 成功后读取 |
 | --- | --- | --- |
-| 一键生成观测结果图 | `plot_observation.py` | `plots/` 下的 PNG、同名 JSON 和 `manifest.json` |
-| 汇总基带 | `transfer_baseband.sh` | VDIF 文件和传输日志 |
-| 读取谱线头 | `dump_sdfits_header.py` | 每个 SDFITS 文件生成一个 JSON，默认读取首条积分 |
-| 读取连续谱头 | `dump_continuum_header.py` | 每个 `tp.fits` 生成一个 JSON，默认读取首行元数据 |
-| 读取基带帧头 | `dump_vdif_header.py` | 每个 VDIF 文件生成一个 JSON，默认读取首帧 |
-| 绘制谱线频谱 | `plot_spectrum_result.py` | PNG 和图片路径列表 |
-| 绘制基带频谱 | `plot_baseband_result.py` | 仅绘制 0000 分卷，返回 PNG 路径列表 |
-| 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG 和图片路径列表 |
+| [生成整次观测的结果图](#统一绘图) | `plot_observation.py` | 一份 JSON 清单，包含图片和对应的说明文件 |
+| [将基带数据汇总到 STORAGE](#汇总基带数据) | `transfer_baseband.sh` | 传输日志和退出码 |
+| [读取原始文件头](#读取原始文件头) | `dump_vdif_header.py`、`dump_sdfits_header.py`、`dump_continuum_header.py` | 每个原始文件一行 JSON |
+| [单独绘图或选择谱线积分行](#单独绘图) | `plot_baseband_result.py`、`plot_spectrum_result.py`、`plot_continuum_time.py` | 一份 JSON 图片路径列表 |
+| [处理调用失败](#返回值与故障定位) | 所有入口 | 退出码和标准错误 |
 
-## 一键生成观测结果图
+**基带观测**须先完成数据汇总，再读取帧头或绘图。**谱线和连续谱观测**使用 Recorder 已写入 STORAGE 的文件，可直接查询或绘图。
 
-~~~sh
+## 统一绘图
+
+```sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_observation.py --observation-id scan001'
-~~~
+```
 
-脚本复用同目录下的三个绘图脚本，自动选择观测目录中已有的数据类型。基带数据需先完成汇总。
-所有结果图平铺在 STORAGE 的 `/data/scan001/plots/`，不改变原始文件名和实时监控图。
+脚本自动查找本次观测已有的数据，按文件并行绘图。只需有一种可绘制的数据。结果集中在 `/data/scan001/plots/`，原始文件名和实时监控图保持不变。
 
-| 类型编号 | 数据处理 | 图片名示例 |
+### 读取清单并显示图片
+
+命令成功时，标准输出与 `plots/manifest.json` 内容一致。以下是只有基带数据时的示例。
+
+```json
+{
+  "observation_id": "scan001",
+  "plots": ["plots/29984-30240MHz_sb00_A_X_0000.png"],
+  "metadata": ["plots/29984-30240MHz_sb00_A_X_0000.json"]
+}
+```
+
+1. 确认 SSH 退出码为 `0`，将标准输出解析为一个 JSON 对象。
+2. 按相同下标读取 `plots[i]` 和 `metadata[i]`。前者是图片，后者是这张图的说明文件。
+3. 将相对路径拼接到观测目录。例如上图位于 `/data/scan001/plots/29984-30240MHz_sb00_A_X_0000.png`。
+
+每次生成时最后更新清单。**只显示本次成功返回的清单中的图片**，目录中可能留有之前生成的文件。
+
+### 图片命名和数据范围
+
+| 类型 | 图片名示例 | 每张图包含的数据 |
 | --- | --- | --- |
-| 4 | 每路基带仅绘制 0000 分卷第一帧，波束与极化分开命名 | `29984-30240MHz_sb00_A_X_0000.png` |
-| 5 | 每个 SDFITS 文件按通道累加全部积分行，绘制 XX、YY | `29984-30240MHz_sb00_A_w0.png` |
-| 6 | 连续谱总功率随 UTC 时间变化 | `tp.png` |
+| 4 · 基带 | `29984-30240MHz_sb00_A_X_0000.png` | 一个极化的 0000 分卷首帧，4096 点 FFT |
+| 5 · 谱线 | `29984-30240MHz_sb00_A_w0.png` | 一个 SDFITS 文件中所有积分行的 XX、YY 分通道累加值，包含不同 CAL 状态 |
+| 6 · 连续谱 | `tp.png` | 所有有效积分的 UTC 起始时刻与总功率，CAL ON/OFF 在同一组散点中显示 |
 
-标准输出与 `plots/manifest.json` 内容一致。以下示例只有连续谱数据。
+**图片沿用原始结果文件的完整主名，仅将扩展名替换为 `.png`。** 图片说明文件使用同一主名和 `.json` 扩展名。新录制的基带文件使用 `A_X` 等分隔写法，旧文件中的 `AX`、`part0000` 原样保留。
 
-~~~json
-{"observation_id":"scan001","plots":["plots/tp.png"],"metadata":["plots/tp.json"]}
-~~~
+文件名中 `sb00`–`sb31` 为子带，`A`、`B` 为波束，`X`、`Y` 为极化，`w0`–`w3` 为谱线窗口。
 
-`plots` 和 `metadata` 按下标一一对应，路径均相对于观测目录。每张图的同名 JSON 包含
-`observation_id`、`source`（原文件路径）、`image`、`type`、`mode`、`x_unit` 和 `y_unit`。
-基带和谱线还包含文件名中的频率范围 `start_mhz`、`end_mhz`、子带 `subband` 和波束 `beam`。
-基带另有 `polarization`、`volume` 和 `frame_index`，横轴为相对中心的频偏。谱线另有 `window`、`polarizations` 和 `integration`。
+### 单张图片的说明文件
 
-不同输入对应同一图片名时命令失败并报告冲突文件。重复生成时最后更新清单，显控仅显示本次成功返回的清单中的图片。
-需要单独调用某一种绘图命令时，见第 4–6 节，原有输出目录不变。
+以下内容对应上例中的 `metadata[0]`。
 
-三种单独绘图命令成功后，标准输出均为一个带 `observation_id` 和 `plots` 的 JSON 对象。
-在 `--observation-id` 模式下，`plots` 中的路径相对于 STORAGE 上的观测目录。
-例如返回 `{"observation_id":"scan001","plots":["tp.png"]}` 时，默认根目录下的图片路径为
-`/data/scan001/tp.png`。
+```json
+{
+  "observation_id": "scan001",
+  "source": "GPU0/29984-30240MHz_sb00_A_X_0000.vdif",
+  "image": "plots/29984-30240MHz_sb00_A_X_0000.png",
+  "type": 4,
+  "mode": "baseband",
+  "start_mhz": 29984.0,
+  "end_mhz": 30240.0,
+  "subband": "sb00",
+  "beam": "A",
+  "polarization": "X",
+  "volume": "0000",
+  "frame_index": 0,
+  "frequency_reference": "baseband center",
+  "x_unit": "MHz",
+  "y_unit": "dBFS"
+}
+```
 
-## 1. 汇总基带数据
+| 适用范围 | 字段与含义 |
+| --- | --- |
+| 全部图片 | `observation_id`、`source`、`image` 标识观测、原文件和图片。两个路径都相对于观测目录。 |
+| 全部图片 | `type` 为类型编号，`mode` 为 `baseband`、`spectrum` 或 `continuum`，`x_unit` 和 `y_unit` 为坐标单位。 |
+| 基带、谱线 | `start_mhz`、`end_mhz`、`subband`、`beam` 取自文件名。基带横轴显示相对中心的频偏，谱线横轴显示通道中心频率。 |
+| 仅基带 | `polarization` 为极化，`volume` 为分卷字符串，`frame_index` 为从 0 开始的帧索引，`frequency_reference` 为频率参考点。 |
+| 仅谱线 | `window` 为窗口编号，`polarizations` 为 `["XX", "YY"]`，`integration` 为 `sum_all_rows`。 |
 
-录制结束且各节点关闭文件后执行。STORAGE 上的 `root` 需要能通过 SSH 公钥登录各 GPU 节点的 `root` 账号，并已核验目标节点的主机密钥。
+## 汇总基带数据
 
-~~~sh
+**请在录制结束、各节点关闭文件后执行。默认每传完一个文件就删除 GPU 上对应的源文件。** 如果要保留源文件和目录，在 `--observation-id` 前加 `--keep-source`。同一观测目录一次只能运行一个汇总任务。
+
+```sh
 ssh -o BatchMode=yes root@192.168.10.19 \
-  /opt/Spectral_line_tools/transfer_baseband.sh --observation-id scan001
-~~~
+  '/opt/Spectral_line_tools/transfer_baseband.sh --observation-id scan001'
+```
 
-简短入口从 GPU0–GPU5 的 `/data/scan001/` 和 `/data1/scan001/` 拉取 VDIF 文件，合并存入 STORAGE 的
-`/data/scan001/<节点标签>/`，例如 `/data/scan001/GPU0/`。六台节点应使用同一个观测编号。
+| 项目 | 默认行为 |
+| --- | --- |
+| 传输网络 | STORAGE 从 `192.168.101.11` 连接 GPU0–GPU5（`192.168.101.20`–`192.168.101.25`），使用 root 公钥登录，需已核验主机密钥。 |
+| 来源 | 每台节点的 `/data/scan001/` 和 `/data1/scan001/`，各节点使用同一个观测编号。 |
+| 去向 | 两块盘的数据合并到 `/data/scan001/<节点标签>/`，例如 `/data/scan001/GPU0/`。 |
+| 并发 | 每个源目录默认 2 路 SSH，六台双盘最多 24 路。可在 STORAGE 设置 `BASEBAND_STREAMS_PER_DISK` 为 1–4。按文件大小分配任务，单文件只走一路。 |
+| 进度 | 日志列出各目录文件数、每个文件的路径和大小。各路分别显示进度，`Aggregate transfer` 汇总总大小、传输耗时和平均总速率，不含清点和目录清理。 |
 
-默认从 STORAGE 的 `192.168.101.11` 连接 `192.168.101.20` 至 `192.168.101.25`。
-脚本先清点所有来源。观测目录不存在时跳过该来源，所有来源目录均不存在时返回非零退出码。
-源观测目录为空时，默认删除该空目录，STORAGE 上不创建对应的节点目录。
-零字节 `.vdif` 文件和观测目录内的空子目录仍会迁移到 STORAGE。
-清点时遇到 SSH 连接失败、权限不足等错误，脚本返回非零退出码。
-每台节点两块盘并行读取，每个源目录默认使用两路独立 SSH 连接，按文件大小分配任务，六台双盘最多同时运行 24 路。
-可在 STORAGE 上用环境变量 `BASEBAND_STREAMS_PER_DISK` 设置每个目录的并发数（1～4）。单个文件只走一路连接。
-传输结束后，`Aggregate transfer` 显示所有文件的总大小、传输阶段耗时和平均总速率，不含清点和目录清理时间。
-两块盘的相对文件路径冲突时，脚本在传输前报错。日志显示各目录的文件数量、每个文件开始传输时的路径和大小。
-同一观测目录只允许一个汇总任务运行。
+### 清点、删除和重试
 
-**默认逐文件删除。** 脚本跳过传输前的整批校验和计算，保留 rsync 内置的传输校验。每个 VDIF 文件传输成功后，rsync 删除对应的源文件。
-每路进度单独统计。可用原命令重试，中断的文件会从头传输。只要源文件仍在，即使目标文件大小和修改时间相同，也会重新传输整个文件。
-全部传输成功后，脚本从子目录到观测目录逐层移除源端已清空的目录。含其他文件的目录会保留。
-若零字节源文件与 STORAGE 上的非空文件同名，脚本会报告冲突并停止。
-只有清点时列出的文件参与本次传输和清理。
-要保留源文件和源目录，在
-`--observation-id` 前加 `--keep-source`。
+- **清点**：仅处理清点时列出的文件。缺失目录会跳过，所有来源目录均缺失、SSH 失败或权限不足时返回非零退出码。
+- **空目录和空文件**：默认删除空的源观测目录，STORAGE 不为它创建节点目录。零字节 VDIF 文件和观测目录内的空子目录仍会迁移。
+- **防止覆盖**：同一节点两块盘出现相同相对路径，或零字节源文件与目标非空文件同名时，脚本报告冲突并停止。
+- **传输**：保留 rsync 内置传输校验，跳过传输前的整批校验和计算。全部成功后逐层清理已空的源目录，保留含其他文件的目录。
+- **重试**：可重新执行原命令。已成功迁移的源文件可能已删除。仍在源端的文件会从头传输，即使目标文件大小和修改时间相同。
 
-只有部分节点参与或源目录不同的情况下，可显式列出本次需要汇总的来源。
+### 仅汇总指定来源
 
-~~~sh
+以下示例只汇总 GPU0 的两块盘。同一 SSH 地址可共用节点标签。要保留源文件，将 `--keep-source` 放在存储根目录 `/data` 之前。
+
+```sh
 ssh -o BatchMode=yes root@192.168.10.19 \
   "RSYNC_RSH='ssh -o BatchMode=yes -b 192.168.101.11' \
    /opt/Spectral_line_tools/transfer_baseband.sh /data scan001 \
    GPU0=root@192.168.101.20:/data/scan001 \
    GPU0=root@192.168.101.20:/data1/scan001"
-~~~
+```
 
-同一 SSH 地址的多个源目录可使用相同标签，归入同一个节点目录。同一标签下出现相同的相对文件路径时，脚本报告冲突并返回非零退出码。
-显式来源模式下，只需复制时，把 `--keep-source` 放在存储根目录参数之前。
+## 读取原始文件头
 
-## 2. 读取谱线头信息
+三个脚本均按**每个原始文件一行 JSON** 输出，同时在原文件旁更新同名的 `.json` 文件。显控应逐行解析标准输出。字段 `file` 是原文件相对于观测目录的路径。
 
-~~~sh
+| 入口 | 按观测编号查找 | 默认读取 | 生成文件示例 |
+| --- | --- | --- | --- |
+| `dump_vdif_header.py` | 递归查找所有 `.vdif` 分卷 | 每卷首帧 | `GPU0/29984-30240MHz_sb00_A_X_0001.vdif.json` |
+| `dump_sdfits_header.py` | 递归查找所有 `.sdfits` | 每个文件的主头、表头和第 0 行元数据 | `29984-30240MHz_sb00_A_w0.sdfits.json` |
+| `dump_continuum_header.py` | 观测目录下的 `tp.fits` | 主头、表头和第 0 行元数据 | `tp.fits.json` |
+
+以连续谱为例，`tp.fits.json` 保存原始文件头，`plots/tp.json` 描述图片，`plots/manifest.json` 列出本次生成的所有图片。
+
+### 基带帧头
+
+```sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/dump_vdif_header.py --observation-id scan001'
+```
+
+读取帧头覆盖所有分卷，绘图只使用首卷。默认直接返回首帧字段，包括字节偏移 `offset_bytes`、帧号 `frame_number`、线程号 `thread_id` 和量化位数 `bits_per_sample`。使用 `--count N` 且 N 大于 1 时，每个文件仍只返回一行 JSON，其中 `frames` 数组最多包含 N 帧。
+
+### 谱线文件头
+
+```sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/dump_sdfits_header.py --observation-id scan001'
-~~~
+```
 
-按观测编号查询时，脚本递归读取观测目录中的 `.sdfits`。
-每个文件旁生成同名的 `.sdfits.json`，例如 `510-514MHz_sb00_A_w0.sdfits.json`。
-表中三个头信息脚本均在标准输出中每个原始文件返回一行 JSON。重复执行会更新对应的 JSON。
-旧入口 `dump_spectrum_header.py` 仍返回原有的 `files` 数组。新入口的单个对象包含以下字段。
+旧入口 `dump_spectrum_header.py` 仍返回含 `files` 数组的对象。按文件逐行解析时使用上面的新入口。
+
+### 连续谱文件头
+
+```sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/dump_continuum_header.py --observation-id scan001'
+```
+
+要判断连续谱是否持续写入，可间隔调用并比较 `row_count`。同一积分窗口的 CAL ON 和 CAL OFF 可能各占一行，因此行数不一定等于窗口数。
+
+### FITS 返回字段
+
+两个 FITS 入口默认读取第 0 行，可追加 `--row N` 选择从 0 开始的行号。脚本对每个匹配文件使用同一行号，任一文件行号越界都会报错。空表允许查询第 0 行。
 
 | 字段 | 含义 |
 | --- | --- |
-| `file` | 相对于观测目录的文件路径 |
-| `primary_header`、`table_header` | FITS 主文件头及 `SINGLE DISH` 表头 |
-| `row_count` | 积分总行数 |
-| `row_index`、`row_metadata` | 所选积分行号及元数据。对空表查询第 0 行时，两者均为 `null`。 |
+| `primary_header` | 主文件头。旧文件缺少的关键字保持缺省。 |
+| `table_header` | 谱线为 `SINGLE DISH` 表头，连续谱为 `CONTINUUM` 表头。 |
+| `row_count` | 当前表的总行数，取自 `NAXIS2`。 |
+| `row_index` | 所选行号，空表为 `null`。 |
+| `row_metadata` | 所选行的元数据，省略 `DATA`。空表为 `null`。 |
 
-默认读取每个文件的第 0 行。可用 `--row` 为所有文件指定同一个从 0 开始的行号，
-任一文件无法满足该行号时命令失败。输出省略 `DATA` 谱数组。
+连续谱的 `TIME` 为 UTC 积分起点（MJD），`CAL_ON` 为噪声源状态（0 关、1 开）。新版主头的 `INTTIME` 为窗口长度，行内的 `EXPOSURE` 为该状态的有效曝光，单位均为秒。旧文件的 `INTTIME` 可能记录首行曝光，脚本按原值返回。
 
-## 3. 读取基带帧头
+## 单独绘图
 
-~~~sh
-ssh -o BatchMode=yes manager@192.168.10.19 \
-  '/usr/bin/python3 /opt/Spectral_line_tools/dump_vdif_header.py --observation-id scan001'
-~~~
+只需某类图片或指定谱线积分行时，可使用以下命令。它们沿用各自的输出目录，不更新 `plots/manifest.json`。成功时返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。
 
-递归读取所有 `.vdif` 分卷，每卷旁生成一个 JSON，例如 `GPU0/384-640MHz_sb00_AX_0001.vdif.json`。
-默认读取首帧。使用 `--count N` 时，N 大于 1 的结果在一个对象的 `frames` 数组中保存最多 N 帧。
-`file` 为相对路径。帧头包含字节偏移 `offset_bytes`、
-帧号 `frame_number`、线程号 `thread_id`、量化位数 `bits_per_sample` 等字段。
+| 入口 | 相对于观测目录的输出示例 | 坐标 |
+| --- | --- | --- |
+| `plot_baseband_result.py` | `baseband_plots/GPU0/29984-30240MHz_sb00_A_X_0000.png` | 基带频偏（MHz）与每个 FFT 频点的功率（dBFS） |
+| `plot_spectrum_result.py` | `spectrum_plots/29984-30240MHz_sb00_A_w0.png` | 通道中心频率（MHz）与 XX、YY 功率（a.u.） |
+| `plot_continuum_time.py` | `tp.png` | UTC 积分起始时刻与累计总功率（仪器单位） |
 
-## 4. 绘制谱线频谱图
+### 基带首帧频谱
 
-~~~sh
-ssh -o BatchMode=yes manager@192.168.10.19 \
-  '/usr/bin/python3 /opt/Spectral_line_tools/plot_spectrum_result.py --observation-id scan001'
-~~~
-
-每个 SDFITS 文件生成一张图。默认将同一通道在所有积分行中的功率相加，要求各行频率轴一致。
-同一文件含有不同噪声源状态时，这些行也会一并累加。
-横轴为通道中心频率（MHz），纵轴为 XX、YY 累计功率（a.u.）。
-使用 `--row 0` 可单独绘制第 0 行，此时文件名追加 `_row0`。
-
-图片写入 STORAGE 的 `/data/scan001/spectrum_plots/`。默认使用原 SDFITS 文件主名，例如
-`510-514MHz_sb00_A_w0.png`。
-
-## 5. 绘制基带首帧频谱图
-
-~~~sh
+```sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_baseband_result.py --observation-id scan001'
-~~~
+```
 
-只绘制 `_0000.vdif` 和旧命名的 `_part0000.vdif`，缺少首卷时不使用后续分卷替代。绘图只读取该文件的第一帧，对 4096 个复采样点做 FFT。横轴为频率（MHz，以基带中心为零），
-纵轴为每个 FFT 频点的功率（dBFS）。首帧无效或截断时，脚本报告错误。
+保留来源目录和原文件主名。支持 `_0000.vdif` 和旧命名 `_part0000.vdif`。缺少首卷时跳过该路，不使用后续分卷替代。首帧无效或截断时会报错。
 
-图片写入 STORAGE 的 `/data/scan001/baseband_plots/`，保留来源目录和文件主名，例如
-`baseband_plots/GPU0/384-640MHz_sb00_AX_0000.png`。
+### 谱线频谱
 
-谱线和基带绘图按文件并行，进程数由可用 CPU 和待绘文件数量决定。
+```sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_spectrum_result.py --observation-id scan001'
+```
 
-## 6. 绘制连续谱总功率时序图
+默认累加全部积分行，要求频率轴一致。仅查看第一行时，在远程命令的引号内追加 `--row 0`。单行图片写入 `spectrum_plots/row0/`，保留原文件主名，避免覆盖全积分图。谱线和基带均按文件并行，进程数取决于可用 CPU 和文件数量。
 
-~~~sh
+### 连续谱总功率时序
+
+```sh
 ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/plot_continuum_time.py --observation-id scan001'
-~~~
+```
 
-脚本在指定观测目录中查找 `tp.fits`，图片沿用原文件主名，保存在同一目录。
-默认路径为 `/data/<Observation_ID>/tp.png`。若目录内只有一个旧版
-`continuum_*.fits` 且没有 `tp.fits`，则使用该文件并生成同名 PNG。
-横轴为 UTC 积分开始时刻，纵轴为累计总功率，所有有效积分以同组散点绘制。
+优先读取 `tp.fits`。缺少该文件时，单独绘图要求观测目录下只有一个旧版 `continuum_*.fits`，统一绘图会逐个绘制旧版文件。例如 `continuum_01.fits` 在单独绘图时生成同目录的 `continuum_01.png`，在统一绘图时生成 `plots/continuum_01.png`。
 
-## 7. 读取连续谱文件头
+## 返回值与故障定位
 
-~~~sh
-ssh -o BatchMode=yes manager@192.168.10.19 \
-  '/usr/bin/python3 /opt/Spectral_line_tools/dump_continuum_header.py --observation-id scan001'
-~~~
+所有 Python 入口默认读取 `/data/<Observation_ID>/`，可用 `--storage-root <目录>` 更改根目录。显控拼接 SSH 命令前应校验参数。观测编号限 1–64 个 ASCII 字母、数字、点、下划线和连字符，不能为 `.` 或 `..`。
 
-脚本读取 `/data/scan001/tp.fits`，在同目录更新 `tp.fits.json`，同时向标准输出写一行相同的 JSON。
-也可直接传入 FITS 文件路径。返回字段与谱线头脚本一致，`table_header` 为 `CONTINUUM` 扩展头。
-默认读取第 0 行，`--row N` 从 0 开始选择。行元数据包括 `TIME`（UTC MJD）、`EXPOSURE`（秒）
-和 `CAL_ON`（0 关、1 开），省略功率列。空表默认返回零行，行号和行元数据均为 `null`。
-
-新版 `INTTIME` 是积分窗口时长，`EXPOSURE` 是单个状态的有效曝光。旧文件的 `INTTIME`
-可能是首行曝光时间，脚本按原值返回。未写入的关键字不会补造。实时查看行数可读取 `row_count`。
+| 现象 | 处理方法 |
+| --- | --- |
+| 退出码为 `0` | 按入口读取传输日志、单个 JSON 对象或逐行 JSON。 |
+| 退出码为 `255` | 优先检查显控到 STORAGE 的 SSH 连接、账号和认证。 |
+| 其他非零退出码 | 查看标准错误。批量操作可能已生成部分文件，勿将已有输出作为本次成功结果。 |
+| 统一绘图提示 `duplicate` | 检查报错列出的两个来源。统一绘图不保留 GPU 子目录，重名时会停止。 |
+| 统一绘图提示 `unrecognized result filename` | 检查频段、子带、波束、极化或窗口字段是否符合命名规则。 |
+| 找不到可绘制的数据 | 核对观测编号与根目录。基带还需确认已汇总且有 0000 分卷，连续谱需确认有有效数据行。 |

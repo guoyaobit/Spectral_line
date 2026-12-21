@@ -151,7 +151,7 @@ the same stream with:
 
 ```sh
 python scripts/plot_vdif_spectrum.py \
-  384-640MHz_sb00_AX_0000.vdif \
+  384-640MHz_sb00_A_X_0000.vdif \
   --center-frequency-hz 512e6 \
   --csv sb00_A_X_spectrum.csv
 ```

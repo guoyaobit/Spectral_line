@@ -20,8 +20,8 @@ SPECTRUM = re.compile(BAND + r"_(?P<window>w[0-3])")
 
 def describe(path):
     if path.suffix == ".fits":
-        return "tp", {"type": 6, "mode": "continuum", "x_unit": "UTC",
-                      "y_unit": "instrument units"}
+        return {"type": 6, "mode": "continuum", "x_unit": "UTC",
+                "y_unit": "instrument units"}
     baseband = path.suffix == ".vdif"
     match = (VDIF if baseband else SPECTRUM).fullmatch(path.stem)
     if not match:
@@ -32,13 +32,10 @@ def describe(path):
     if baseband:
         fields.update(type=4, mode="baseband", volume="0000", frame_index=0,
                       frequency_reference="baseband center", y_unit="dBFS")
-        stem = (f"{low}-{high}MHz_{fields['subband']}_{fields['beam']}_"
-                f"{fields['polarization']}_0000")
     else:
         fields.update(type=5, mode="spectrum", polarizations=["XX", "YY"],
                       integration="sum_all_rows", y_unit="a.u.")
-        stem = path.stem
-    return stem, fields
+    return fields
 
 
 def sources(directory):
@@ -50,10 +47,7 @@ def sources(directory):
     if tp.is_file():
         yield tp
     else:
-        legacy = sorted(p for p in directory.glob("continuum_*.fits") if p.is_file())
-        if len(legacy) > 1:
-            raise ValueError("multiple legacy continuum files would produce tp.png")
-        yield from legacy
+        yield from sorted(p for p in directory.glob("continuum_*.fits") if p.is_file())
 
 
 def render(task):
@@ -72,7 +66,8 @@ def render(task):
 def generate(parser, directory, identifier):
     targets = {}
     for path in sources(directory):
-        stem, info = describe(path)
+        stem = path.stem
+        info = describe(path)
         if stem in targets:
             raise ValueError(f"duplicate {stem}.png: {targets[stem][0]} and {path}")
         info.update(observation_id=identifier, source=path.relative_to(directory).as_posix(),
