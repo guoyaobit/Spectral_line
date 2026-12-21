@@ -12,6 +12,32 @@
 
 **基带观测**须先完成数据汇总，再读取帧头或绘图。**谱线和连续谱观测**使用 Recorder 已写入 STORAGE 的文件，可直接查询或绘图。
 
+## 指定数据目录（`--storage-root`）
+
+按观测编号绘图或读取文件头时，所有 Python 入口都按 `<storage-root>/<observation-id>/` 定位原始文件。
+**`--storage-root` 填写观测编号的上一级目录。** 脚本会自动拼接观测编号。
+
+| 调用参数 | STORAGE 上的观测目录 | 统一绘图输出目录 |
+| --- | --- | --- |
+| `--observation-id scan001` | `/data/scan001/` | `/data/scan001/plots/` |
+| `--storage-root /observations --observation-id scan001` | `/observations/scan001/` | `/observations/scan001/plots/` |
+
+例如，原始文件为 `/observations/scan001/tp.fits`。在显控节点执行以下命令生成结果图。
+
+```sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_observation.py --storage-root /observations --observation-id scan001'
+```
+
+读取同一文件的连续谱头，结果写入 `/observations/scan001/tp.fits.json`。
+
+```sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/dump_continuum_header.py --storage-root /observations --observation-id scan001'
+```
+
+该参数只对本次调用生效，不修改录制路径。基带汇总脚本 `transfer_baseband.sh` 使用位置参数指定目标根目录，见[仅汇总指定来源](#仅汇总指定来源)。
+
 ## 统一绘图
 
 ```sh
@@ -212,7 +238,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 ## 返回值与故障定位
 
-所有 Python 入口默认读取 `/data/<Observation_ID>/`，可用 `--storage-root <目录>` 更改根目录。显控拼接 SSH 命令前应校验参数。观测编号限 1–64 个 ASCII 字母、数字、点、下划线和连字符，不能为 `.` 或 `..`。
+显控拼接 SSH 命令前应校验参数。观测编号限 1–64 个 ASCII 字母、数字、点、下划线和连字符，不能为 `.` 或 `..`。
 
 | 现象 | 处理方法 |
 | --- | --- |
