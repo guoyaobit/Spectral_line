@@ -475,6 +475,7 @@
         - plot_spectrum_result.py
         - plot_baseband_result.py
         - plot_continuum_time.py
+        - plot_observation.py
 
     - name: Check the installed baseband script syntax
       command:
@@ -499,6 +500,7 @@
         - plot_spectrum_result.py
         - plot_baseband_result.py
         - plot_continuum_time.py
+        - plot_observation.py
       changed_when: false
 
 - import_playbook: observation-archive.yml

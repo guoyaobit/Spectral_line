@@ -36,6 +36,24 @@ def observation_files(parser, directory, pattern):
     return paths
 
 
+def plot_continuum(fits_file, output_png):
+    with fits.open(fits_file) as hdus:
+        rows = hdus["CONTINUUM"].data
+        mjd = np.asarray(rows["TIME"])
+        power = np.asarray(rows["DATA"])
+        valid = np.isfinite(mjd) & np.isfinite(power)
+        if not valid.any():
+            raise ValueError("CONTINUUM table contains no finite samples")
+        fig, ax = plt.subplots(figsize=(10, 4))
+        times = Time(mjd[valid], format="mjd", scale="utc").plot_date
+        ax.plot(times, power[valid], ".")
+        ax.xaxis_date()
+        ax.set(xlabel="Integration start (UTC)", ylabel="Accumulated total power (instrument units)")
+        fig.autofmt_xdate()
+        fig.savefig(output_png, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fits_file", nargs="?")
@@ -57,21 +75,10 @@ def main():
         if args.fits_file is None or args.output_png is None:
             parser.error("specify FITS and PNG paths or --observation-id")
         fits_file, output_png = args.fits_file, args.output_png
-    with fits.open(fits_file) as hdus:
-        rows = hdus["CONTINUUM"].data
-        mjd = np.asarray(rows["TIME"])
-        power = np.asarray(rows["DATA"])
-        valid = np.isfinite(mjd) & np.isfinite(power)
-        if not valid.any():
-            parser.error("CONTINUUM table contains no finite samples")
-        fig, ax = plt.subplots(figsize=(10, 4))
-        times = Time(mjd[valid], format="mjd", scale="utc").plot_date
-        ax.plot(times, power[valid], ".")
-        ax.xaxis_date()
-        ax.set(xlabel="Integration start (UTC)", ylabel="Accumulated total power (instrument units)")
-        fig.autofmt_xdate()
-        fig.savefig(output_png, dpi=150, bbox_inches="tight")
-        plt.close(fig)
+    try:
+        plot_continuum(fits_file, output_png)
+    except ValueError as exc:
+        parser.error(str(exc))
     plot_path = (output_png.relative_to(directory).as_posix()
                  if args.observation_id is not None else Path(output_png).as_posix())
     print(json.dumps({"observation_id": args.observation_id, "plots": [plot_path]}, ensure_ascii=False))

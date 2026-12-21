@@ -13,10 +13,11 @@
 | 退出码 | 通过 SSH 调用时，`0` 表示远程命令成功，`255` 通常表示 SSH 连接或认证失败。其余非零值按命令失败处理，查看标准错误和执行日志。批量任务失败时，部分文件可能已经落盘。 |
 | 标准输出 | 基带汇总输出执行日志。查询和绘图的 JSON 格式见各节。若退出码非零，标准输出可能不完整，不能作为成功结果使用。 |
 
-各 Python 入口可独立调用，只需相应的 Python 第三方库。观测编号只允许 1–64 个 ASCII 字母、数字、点、下划线和连字符，且不能是 `.` 或 `..`。显控通过 SSH 拼接命令时，应在本地校验观测编号和数值参数。
+观测编号只允许 1–64 个 ASCII 字母、数字、点、下划线和连字符，且不能是 `.` 或 `..`。显控通过 SSH 拼接命令时，应在本地校验观测编号和数值参数。
 
 | 操作 | 脚本 | 结果 |
 | --- | --- | --- |
+| 一键生成观测结果图 | `plot_observation.py` | `plots/` 下的 PNG、同名 JSON 和 `manifest.json` |
 | 汇总基带 | `transfer_baseband.sh` | VDIF 文件和传输日志 |
 | 读取谱线头 | `dump_sdfits_header.py` | 每个 SDFITS 文件生成一个 JSON，默认读取首条积分 |
 | 读取连续谱头 | `dump_continuum_header.py` | 每个 `tp.fits` 生成一个 JSON，默认读取首行元数据 |
@@ -25,7 +26,37 @@
 | 绘制基带频谱 | `plot_baseband_result.py` | 仅绘制 0000 分卷，返回 PNG 路径列表 |
 | 绘制连续谱时序 | `plot_continuum_time.py` | 与连续谱 FITS 同名的 PNG 和图片路径列表 |
 
-三种绘图命令成功后，标准输出均为一个带 `observation_id` 和 `plots` 的 JSON 对象。
+## 一键生成观测结果图
+
+~~~sh
+ssh -o BatchMode=yes manager@192.168.10.19 \
+  '/usr/bin/python3 /opt/Spectral_line_tools/plot_observation.py --observation-id scan001'
+~~~
+
+脚本复用同目录下的三个绘图脚本，自动选择观测目录中已有的数据类型。基带数据需先完成汇总。
+所有结果图平铺在 STORAGE 的 `/data/scan001/plots/`，不改变原始文件名和实时监控图。
+
+| 类型编号 | 数据处理 | 图片名示例 |
+| --- | --- | --- |
+| 4 | 每路基带仅绘制 0000 分卷第一帧，波束与极化分开命名 | `29984-30240MHz_sb00_A_X_0000.png` |
+| 5 | 每个 SDFITS 文件按通道累加全部积分行，绘制 XX、YY | `29984-30240MHz_sb00_A_w0.png` |
+| 6 | 连续谱总功率随 UTC 时间变化 | `tp.png` |
+
+标准输出与 `plots/manifest.json` 内容一致。以下示例只有连续谱数据。
+
+~~~json
+{"observation_id":"scan001","plots":["plots/tp.png"],"metadata":["plots/tp.json"]}
+~~~
+
+`plots` 和 `metadata` 按下标一一对应，路径均相对于观测目录。每张图的同名 JSON 包含
+`observation_id`、`source`（原文件路径）、`image`、`type`、`mode`、`x_unit` 和 `y_unit`。
+基带和谱线还包含文件名中的频率范围 `start_mhz`、`end_mhz`、子带 `subband` 和波束 `beam`。
+基带另有 `polarization`、`volume` 和 `frame_index`，横轴为相对中心的频偏。谱线另有 `window`、`polarizations` 和 `integration`。
+
+不同输入对应同一图片名时命令失败并报告冲突文件。重复生成时最后更新清单，显控仅显示本次成功返回的清单中的图片。
+需要单独调用某一种绘图命令时，见第 4–6 节，原有输出目录不变。
+
+三种单独绘图命令成功后，标准输出均为一个带 `observation_id` 和 `plots` 的 JSON 对象。
 在 `--observation-id` 模式下，`plots` 中的路径相对于 STORAGE 上的观测目录。
 例如返回 `{"observation_id":"scan001","plots":["tp.png"]}` 时，默认根目录下的图片路径为
 `/data/scan001/tp.png`。
