@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate plots/ and json/ for one observation, using only VDIF volume 0000."""
+"""Generate images and JSON in plots/ for one observation, using only VDIF volume 0000."""
 
 import argparse
 import json
@@ -72,17 +72,14 @@ def render(task):
     header_path = metadata_path.with_name(path.name + ".json")
     write_json(header_path, header)
     return {"source": info["source"], "image": info["image"],
-            "header_file": f"json/{header_path.name}"}
+            "header_file": f"plots/{header_path.name}"}
 
 
 def generate(parser, directory, identifier):
     output = directory / "plots"
-    metadata_dir = directory / "json"
     output.mkdir(exist_ok=True)
-    metadata_dir.mkdir(exist_ok=True)
-    # Stage each file on its destination filesystem and publish the manifest last.
-    with tempfile.TemporaryDirectory(dir=output) as images, \
-            tempfile.TemporaryDirectory(dir=metadata_dir) as metadata:
+    # Publish the manifest only after all images and JSON files are in place.
+    with tempfile.TemporaryDirectory(dir=output) as staging:
         targets = {}
         for path in sources(directory):
             stem = path.stem
@@ -90,8 +87,8 @@ def generate(parser, directory, identifier):
                 previous = targets[stem][0]
                 name = path.name + ".json" if previous.name == path.name else stem + ".png"
                 raise ValueError(f"duplicate {name}: {previous} and {path}")
-            image = Path(images) / f"{stem}.png"
-            description = Path(metadata) / f"{stem}.json"
+            image = Path(staging) / f"{stem}.png"
+            description = image.with_suffix(".json")
             info = describe(path)
             info.update(observation_id=identifier, source=path.relative_to(directory).as_posix(),
                         image=f"plots/{image.name}")
@@ -103,14 +100,14 @@ def generate(parser, directory, identifier):
             "observation_id": identifier,
             "results": render_plots(parser, render, tasks),
         }
-        index = Path(metadata) / "manifest.json"
+        index = Path(staging) / "manifest.json"
         line = write_json(index, manifest)
         for path, image, description, _ in tasks:
             image.replace(output / image.name)
-            description.replace(metadata_dir / description.name)
+            description.replace(output / description.name)
             header_file = description.with_name(path.name + ".json")
-            header_file.replace(metadata_dir / header_file.name)
-        index.replace(metadata_dir / index.name)
+            header_file.replace(output / header_file.name)
+        index.replace(output / index.name)
     return line
 
 

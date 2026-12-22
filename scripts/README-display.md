@@ -33,7 +33,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/export_observation.py --observation-id scan001'
 ```
 
-**成功后读取标准输出中的 JSON。** 同一份清单保存在 `/data/scan001/json/manifest.json`。若退出码非零，读取标准错误并[排查故障](#故障定位)，避免误用上次的清单。
+**成功后读取标准输出中的 JSON。** 同一份清单保存在 `/data/scan001/plots/manifest.json`。若退出码非零，读取标准错误并[排查故障](#故障定位)，避免误用上次的清单。
 
 ### 指定数据目录
 
@@ -46,7 +46,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
   '/usr/bin/python3 /opt/Spectral_line_tools/export_observation.py --storage-root /observations --observation-id scan001'
 ```
 
-此时清单位于 `/observations/scan001/json/manifest.json`。基带汇总脚本使用位置参数指定目标根目录，见[仅汇总指定来源](#仅汇总指定来源)。
+此时清单位于 `/observations/scan001/plots/manifest.json`。基带汇总脚本使用位置参数指定目标根目录，见[仅汇总指定来源](#仅汇总指定来源)。
 
 ## 解析返回结果
 
@@ -61,7 +61,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 ### 怎样读取统一导出的清单
 
-标准输出与 `json/manifest.json` 内容相同。`observation_id` 是字符串，`results` 是数组。**每条记录对应一个原始文件、一张图和一个文件头 JSON。** 遍历 `results` 即可，旧版的四个并行数组已移除。
+标准输出与 `plots/manifest.json` 内容相同。`observation_id` 是字符串，`results` 是数组。**每条记录对应一个原始文件、一张图和一个文件头 JSON。** 遍历 `results` 即可，旧版的四个并行数组已移除。
 
 | 字段 | 类型 | 显控用途 |
 | --- | --- | --- |
@@ -71,9 +71,9 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 三个路径都相对于 **STORAGE 上的观测目录**。例如 `image` 为 `plots/tp.png`，完整路径为 `/data/scan001/plots/tp.png`。
 
-**图片说明另存一份 JSON。** 取 `image` 的文件名，将 `.png` 换为 `.json`，到观测目录的 `json/` 下读取。以连续谱为例，`json/tp.json` 描述图片坐标和模式，`json/tp.fits.json` 保存原始文件头。
+**图片说明另存一份 JSON。** 取 `image` 的文件名，将 `.png` 换为 `.json`，到观测目录的 `plots/` 下读取。以连续谱为例，`plots/tp.json` 描述图片坐标和模式，`plots/tp.fits.json` 保存原始文件头。
 
-脚本最后更新清单。只展示本次成功返回的记录，避免扫描目录时混入历史文件。
+脚本最后更新清单。请读取本次成功返回的记录，或使用 `plots/manifest.json`，避免混入历史文件。
 
 ## 三种观测模式的 JSON
 
@@ -89,7 +89,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 汇总会传输全部分卷。统一导出只处理 `0000`（旧命名 `part0000`），用首帧的 4096 个复采样点计算频谱。查看其他分卷请[单独读取文件头](#单独读取文件头)。
 
-**清单 `json/manifest.json`**
+**清单 `plots/manifest.json`**
 
 ```json
 {
@@ -98,13 +98,13 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
     {
       "source": "GPU0/29984-30240MHz_sb00_A_X_0000.vdif",
       "image": "plots/29984-30240MHz_sb00_A_X_0000.png",
-      "header_file": "json/29984-30240MHz_sb00_A_X_0000.vdif.json"
+      "header_file": "plots/29984-30240MHz_sb00_A_X_0000.vdif.json"
     }
   ]
 }
 ```
 
-**图片说明 `json/29984-30240MHz_sb00_A_X_0000.json`**
+**图片说明 `plots/29984-30240MHz_sb00_A_X_0000.json`**
 
 ```json
 {
@@ -128,7 +128,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 `volume` 是保留前导零的字符串，`frame_index` 从 0 开始。横轴为相对子带中心的频偏（MHz），纵轴为功率（dBFS）。
 
-**文件头 `json/29984-30240MHz_sb00_A_X_0000.vdif.json`**
+**文件头 `plots/29984-30240MHz_sb00_A_X_0000.vdif.json`**
 
 ```json
 {
@@ -156,7 +156,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 每个 `.sdfits` 文件生成一张图。各积分行的频率轴必须一致，脚本按通道分别累加 XX 和 YY，包含不同 CAL 状态。
 
-**清单 `json/manifest.json`**
+**清单 `plots/manifest.json`**
 
 ```json
 {
@@ -165,13 +165,13 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
     {
       "source": "29984-30240MHz_sb00_A_w0.sdfits",
       "image": "plots/29984-30240MHz_sb00_A_w0.png",
-      "header_file": "json/29984-30240MHz_sb00_A_w0.sdfits.json"
+      "header_file": "plots/29984-30240MHz_sb00_A_w0.sdfits.json"
     }
   ]
 }
 ```
 
-**图片说明 `json/29984-30240MHz_sb00_A_w0.json`**
+**图片说明 `plots/29984-30240MHz_sb00_A_w0.json`**
 
 ```json
 {
@@ -197,7 +197,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 `integration` 为 `sum_all_rows`，横轴为通道中心频率（MHz），纵轴为功率（a.u.）。`start_mhz` 和 `end_mhz` 取自文件名。
 
-**文件头 `json/29984-30240MHz_sb00_A_w0.sdfits.json`（节选）**
+**文件头 `plots/29984-30240MHz_sb00_A_w0.sdfits.json`（节选）**
 
 ```json
 {
@@ -228,7 +228,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 优先读取 `tp.fits`。该文件缺失时，统一导出会处理观测目录下的每个 `continuum_*.fits`。
 
-**清单 `json/manifest.json`**
+**清单 `plots/manifest.json`**
 
 ```json
 {
@@ -237,13 +237,13 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
     {
       "source": "tp.fits",
       "image": "plots/tp.png",
-      "header_file": "json/tp.fits.json"
+      "header_file": "plots/tp.fits.json"
     }
   ]
 }
 ```
 
-**图片说明 `json/tp.json`**
+**图片说明 `plots/tp.json`**
 
 ```json
 {
@@ -259,7 +259,7 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 横轴为积分起始时刻（UTC），纵轴为累计总功率（仪器单位）。CAL ON/OFF 合并显示。
 
-**文件头 `json/tp.fits.json`（节选）**
+**文件头 `plots/tp.fits.json`（节选）**
 
 ```json
 {
@@ -304,7 +304,9 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 ### 单独读取文件头
 
-仅需要文件头、指定帧数或指定积分行时使用。以下命令均按**每个原始文件一行 JSON** 返回，并更新 `json/` 下对应的包头文件。图片、图片说明和 `manifest.json` 保持不变。
+仅需要文件头、指定帧数或指定积分行时使用。以下命令均按**每个原始文件一行 JSON** 返回，并写入观测目录下的 `plots/<原始文件名>.json`。
+
+**同名文件头会被覆盖。** 使用 `--row` 或 `--count` 后，清单中的 `header_file` 指向最新导出的内容。图片、图片说明和清单保持不变。重新运行统一导出可恢复清单中各文件的默认文件头。
 
 | 入口 | 按观测编号查找 | 可选参数 |
 | --- | --- | --- |
@@ -327,12 +329,12 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 ```
 
 - FITS 行号从 0 开始，任一文件行号越界都会报错。空表允许查询第 0 行。需要检查连续谱是否持续写入时，可间隔调用并比较 `row_count`。
-- 直接指定单个文件时，用文件路径替换 `--observation-id scan001`。输出位于该文件所在目录下的 `json/`。
+- 直接指定单个文件时，用文件路径替换 `--observation-id scan001`。输出位于该文件所在目录下的 `plots/`。
 - 从旧版 `dump_spectrum_header.py` 迁移时，改用 `dump_sdfits_header.py` 并逐行解析，取消对外层 `files` 数组的读取。
 
 ### 单独绘图
 
-只生成某类图片或查看指定谱线积分行时使用。成功后返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。这些命令不更新 `json/manifest.json`。
+只生成某类图片或查看指定谱线积分行时使用。成功后返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。这些命令不更新 `plots/manifest.json`。
 
 ```sh
 # 基带，绘制每路首卷的首帧

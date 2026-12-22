@@ -43,10 +43,10 @@ class ObservationTest(unittest.TestCase):
                      "--observation-id", obs.name], text=True, stderr=subprocess.PIPE)
 
             result = json.loads(run("export_observation.py"))
-            self.assertEqual(result, json.loads((obs / "json/manifest.json").read_bytes()))
-            self.assertFalse(list((obs / "plots").glob("*.json")))
-            self.assertEqual(len(list((obs / "json").glob("*.json"))), 7)
-            self.assertFalse(list((obs / "json").glob("*_0001*.json")))
+            self.assertEqual(result, json.loads((obs / "plots/manifest.json").read_bytes()))
+            self.assertFalse((obs / "json").exists())
+            self.assertEqual(len(list((obs / "plots").glob("*.json"))), 7)
+            self.assertFalse(list((obs / "plots").glob("*_0001*.json")))
             self.assertEqual(set(result), {"observation_id", "results"})
             self.assertEqual(result["observation_id"], obs.name)
             self.assertEqual(len(result["results"]), 3)
@@ -55,7 +55,7 @@ class ObservationTest(unittest.TestCase):
                 self.assertEqual(set(item), {"source", "image", "header_file"})
                 source = obs / item["source"]
                 self.assertTrue(source.is_file())
-                self.assertEqual(item["header_file"], f"json/{source.name}.json")
+                self.assertEqual(item["header_file"], f"plots/{source.name}.json")
                 header = json.loads((obs / item["header_file"]).read_bytes())
                 self.assertEqual(header["file"], item["source"])
                 records = [json.loads(line) for line in run(f"dump_{kind}_header.py").splitlines()]
@@ -63,13 +63,13 @@ class ObservationTest(unittest.TestCase):
                 self.assertEqual(header, records[0])
                 for record in records:
                     name = Path(record["file"]).name + ".json"
-                    self.assertEqual(record, json.loads((obs / "json" / name).read_bytes()))
+                    self.assertEqual(record, json.loads((obs / "plots" / name).read_bytes()))
                     self.assertFalse((obs / (record["file"] + ".json")).exists())
                 image = obs / item["image"]
                 self.assertEqual(image.parent, obs / "plots")
                 self.assertTrue(image.is_file())
                 self.assertEqual(image.stem, Path(header["file"]).stem)
-                info = json.loads((obs / "json" / f"{image.stem}.json").read_bytes())
+                info = json.loads(image.with_suffix(".json").read_bytes())
                 self.assertNotIn("header", info)
                 self.assertEqual(info["image"], item["image"])
                 self.assertEqual(info["source"], header["file"])
@@ -78,6 +78,8 @@ class ObservationTest(unittest.TestCase):
                     self.assertEqual(header["row_index"], 0)
                     self.assertNotIn("DATA", header["row_metadata"])
 
+            self.assertFalse((obs / "json").exists())
+            self.assertEqual(len(list((obs / "plots").glob("*.json"))), 8)
             (obs / "GPU1").mkdir()
             duplicate = f"{stem}_X_0000.vdif"
             (obs / "GPU1" / duplicate).write_bytes(frame + bytes(8192))
@@ -86,8 +88,8 @@ class ObservationTest(unittest.TestCase):
                     run(script)
                 self.assertIn(f"duplicate {duplicate}.json", error.exception.stderr)
                 self.assertEqual(error.exception.output, "")
-            self.assertEqual(result, json.loads((obs / "json/manifest.json").read_bytes()))
-            saved = obs / "json" / f"{duplicate}.json"
+            self.assertEqual(result, json.loads((obs / "plots/manifest.json").read_bytes()))
+            saved = obs / "plots" / f"{duplicate}.json"
             self.assertEqual(json.loads(saved.read_bytes())["file"], f"GPU0/{duplicate}")
 
     def test_later_volume_without_first_is_not_exported(self):

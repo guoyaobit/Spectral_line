@@ -71,7 +71,7 @@ def read_metadata(hdus, row=0):
 
 def export_header(path, directory, data):
     data["file"] = path.relative_to(directory).as_posix() if directory else path.name
-    folder = (directory or path.parent) / "json"
+    folder = (directory or path.parent) / "plots"
     folder.mkdir(exist_ok=True)
     output = folder / (path.name + ".json")
     line = json.dumps(data, ensure_ascii=False, allow_nan=False)
