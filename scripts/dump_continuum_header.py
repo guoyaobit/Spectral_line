@@ -71,9 +71,11 @@ def read_metadata(hdus, row=0):
 
 def export_header(path, directory, data):
     data["file"] = path.relative_to(directory).as_posix() if directory else path.name
-    output = path.with_name(path.name + ".json")
+    folder = (directory or path.parent) / "json"
+    folder.mkdir(exist_ok=True)
+    output = folder / (path.name + ".json")
     line = json.dumps(data, ensure_ascii=False, allow_nan=False)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
                                      delete=False) as stream:
         tmp = Path(stream.name)
         try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render one observation and return image paths, metadata paths and source headers."""
+"""Generate plots/ and json/ for one observation, using only VDIF volume 0000."""
 
 import argparse
 import json
@@ -43,7 +43,7 @@ def describe(path):
 
 def sources(directory):
     for path in sorted(directory.rglob("*.vdif")):
-        if path.is_file() and path.stem.endswith(("_0000", "_part0000")):
+        if path.stem.endswith(("_0000", "_part0000")) and path.is_file():
             yield path
     yield from sorted(p for p in directory.rglob("*.sdfits") if p.is_file())
     tp = directory / "tp.fits"
@@ -51,6 +51,12 @@ def sources(directory):
         yield tp
     else:
         yield from sorted(p for p in directory.glob("continuum_*.fits") if p.is_file())
+
+
+def write_json(path, data):
+    line = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    path.write_text(line + "\n", encoding="utf-8")
+    return line
 
 
 def render(task):
@@ -62,10 +68,11 @@ def render(task):
     else:
         header = plot_continuum(path, output, continuum_header)
     header["file"] = info["source"]
-    info["header"] = header
-    metadata_path.write_text(
-        json.dumps(info, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-    return header
+    write_json(metadata_path, info)
+    header_path = metadata_path.with_name(path.name + ".json")
+    write_json(header_path, header)
+    return {"source": info["source"], "image": info["image"],
+            "header_file": f"json/{header_path.name}"}
 
 
 def generate(parser, directory, identifier):
@@ -80,7 +87,9 @@ def generate(parser, directory, identifier):
         for path in sources(directory):
             stem = path.stem
             if stem in targets:
-                raise ValueError(f"duplicate {stem}.png: {targets[stem][0]} and {path}")
+                previous = targets[stem][0]
+                name = path.name + ".json" if previous.name == path.name else stem + ".png"
+                raise ValueError(f"duplicate {name}: {previous} and {path}")
             image = Path(images) / f"{stem}.png"
             description = Path(metadata) / f"{stem}.json"
             info = describe(path)
@@ -92,16 +101,15 @@ def generate(parser, directory, identifier):
         tasks = targets.values()
         manifest = {
             "observation_id": identifier,
-            "plots": [info["image"] for _, _, _, info in tasks],
-            "metadata": [f"json/{description.name}" for _, _, description, _ in tasks],
-            "headers": render_plots(parser, render, tasks),
+            "results": render_plots(parser, render, tasks),
         }
-        line = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
         index = Path(metadata) / "manifest.json"
-        index.write_text(line + "\n", encoding="utf-8")
-        for _, image, description, _ in tasks:
+        line = write_json(index, manifest)
+        for path, image, description, _ in tasks:
             image.replace(output / image.name)
             description.replace(metadata_dir / description.name)
+            header_file = description.with_name(path.name + ".json")
+            header_file.replace(metadata_dir / header_file.name)
         index.replace(metadata_dir / index.name)
     return line
 

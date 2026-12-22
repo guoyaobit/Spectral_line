@@ -435,6 +435,14 @@
 
   vars:
     spectral_line_storage_tools_dir: /opt/Spectral_line_tools
+    spectral_line_display_scripts:
+      - dump_sdfits_header.py
+      - dump_continuum_header.py
+      - dump_vdif_header.py
+      - plot_spectrum_result.py
+      - plot_baseband_result.py
+      - plot_continuum_time.py
+      - export_observation.py
 
   tasks:
     - name: Install display tool dependencies
@@ -462,20 +470,12 @@
         dest: "{{ spectral_line_storage_tools_dir }}/transfer_baseband.sh"
         mode: "0755"
 
-    - name: Install standalone Python display scripts
+    - name: Install Python display scripts
       copy:
         src: "{{ playbook_dir }}/../scripts/{{ item }}"
         dest: "{{ spectral_line_storage_tools_dir }}/{{ item }}"
         mode: "0644"
-      loop:
-        - dump_spectrum_header.py
-        - dump_sdfits_header.py
-        - dump_continuum_header.py
-        - dump_vdif_header.py
-        - plot_spectrum_result.py
-        - plot_baseband_result.py
-        - plot_continuum_time.py
-        - plot_observation.py
+      loop: "{{ spectral_line_display_scripts }}"
 
     - name: Check the installed baseband script syntax
       command:
@@ -492,16 +492,16 @@
           - -B
           - "{{ spectral_line_storage_tools_dir }}/{{ item }}"
           - --help
-      loop:
-        - dump_spectrum_header.py
-        - dump_sdfits_header.py
-        - dump_continuum_header.py
-        - dump_vdif_header.py
-        - plot_spectrum_result.py
-        - plot_baseband_result.py
-        - plot_continuum_time.py
-        - plot_observation.py
+      loop: "{{ spectral_line_display_scripts }}"
       changed_when: false
+
+    - name: Remove obsolete display scripts
+      file:
+        path: "{{ spectral_line_storage_tools_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - plot_observation.py
+        - dump_spectrum_header.py
 
 - import_playbook: observation-archive.yml
   when: not (spectral_line_update_only | default(false) | bool)
