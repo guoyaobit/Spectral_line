@@ -62,15 +62,16 @@ class VdifHeader:
     edv: int
 
 
-def parse_vdif_header(data: bytes) -> VdifHeader:
+def parse_vdif_header(data: bytes, legacy_7mm: bool = False) -> VdifHeader:
     if len(data) != VDIF_HEADER_BYTES:
         raise ValueError(
             f"VDIF header is {len(data)} bytes, expected {VDIF_HEADER_BYTES}"
         )
     words = struct.unpack("<8I", data)
     return VdifHeader(
-        invalid=bool((words[0] >> 31) & 1),
-        legacy=bool((words[0] >> 30) & 1),
+        # Older 7mm writers marked padded 32-byte frames with bit 30.
+        invalid=bool(words[0] & (0xc0000000 if legacy_7mm else 0x80000000)),
+        legacy=not legacy_7mm and bool(words[0] & 0x40000000),
         seconds_from_epoch=words[0] & 0x3FFFFFFF,
         reference_epoch=(words[1] >> 24) & 0x3F,
         frame_number=words[1] & 0x00FFFFFF,
@@ -110,6 +111,8 @@ def main():
     add_observation_arguments(parser)
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--all-parts", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--legacy-7mm", action="store_true",
+                        help="Read previous 7mm VDIF files with two's-complement I,Q and bit-30 padding flags")
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
@@ -123,14 +126,14 @@ def main():
         paths = [args.file]
     for path in paths:
         try:
-            frames = read_headers(path, args.count)
+            frames = read_headers(path, args.count, args.legacy_7mm)
             data = next(frames) if args.count == 1 else {"frames": list(frames)}
             export_header(path, directory, data)
         except (OSError, ValueError) as exc:
             parser.error(f"{path}: {exc}")
 
 
-def read_headers(path, count):
+def read_headers(path, count, legacy_7mm=False):
     with path.open("rb") as stream:
         file_size = path.stat().st_size
         for index in range(count):
@@ -139,7 +142,7 @@ def read_headers(path, count):
             if not raw and index:
                 break
             try:
-                header = parse_vdif_header(raw)
+                header = parse_vdif_header(raw, legacy_7mm)
                 if header.legacy or header.frame_bytes < VDIF_HEADER_BYTES:
                     raise ValueError("unsupported VDIF frame layout")
                 if offset + header.frame_bytes > file_size:

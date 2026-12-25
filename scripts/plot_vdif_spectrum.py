@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Plot the averaged spectrum of one polarization from the current recorder.
 
-The recorder already converted FPGA Q,I to signed I,Q. For historical files
-with a payload-only frame length, use plot_old_vdif_spectrum.py instead.
+Current files use offset-binary I,Q. Use --legacy-7mm for two's-complement
+I,Q and plot_old_vdif_spectrum.py for older payload-only Q,I recordings.
 """
 
 from __future__ import annotations
@@ -66,15 +66,16 @@ class SpectrumResult:
     stats: ReadStats
 
 
-def parse_vdif_header(data: bytes) -> VdifHeader:
+def parse_vdif_header(data: bytes, legacy_7mm: bool = False) -> VdifHeader:
     if len(data) != VDIF_HEADER_BYTES:
         raise ValueError(
             f"VDIF header is {len(data)} bytes, expected {VDIF_HEADER_BYTES}"
         )
     words = struct.unpack("<8I", data)
     return VdifHeader(
-        invalid=bool((words[0] >> 31) & 1),
-        legacy=bool((words[0] >> 30) & 1),
+        # Older 7mm writers marked padded 32-byte frames with bit 30.
+        invalid=bool(words[0] & (0xc0000000 if legacy_7mm else 0x80000000)),
+        legacy=not legacy_7mm and bool(words[0] & 0x40000000),
         seconds_from_epoch=words[0] & 0x3FFFFFFF,
         reference_epoch=(words[1] >> 24) & 0x3F,
         frame_number=words[1] & 0x00FFFFFF,
@@ -89,25 +90,26 @@ def parse_vdif_header(data: bytes) -> VdifHeader:
     )
 
 
-def _signed_fields(values: np.ndarray, bits: int) -> np.ndarray:
-    # Sign-extend packed two's-complement fields, already converted at recording.
-    sign = 1 << (bits - 1)
-    return ((values.astype(np.int16) ^ sign) - sign).astype(np.float32)
+def _decode_fields(values: np.ndarray, bits: int, legacy_7mm: bool) -> np.ndarray:
+    midpoint = 1 << (bits - 1)
+    if legacy_7mm:
+        values = values ^ midpoint
+    return values.astype(np.float32) - midpoint
 
 
-def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
-    """Decode VDIF two's-complement I,Q components into complex64 samples."""
+def decode_complex_payload(payload: bytes, bits_per_sample: int,
+                           legacy_7mm: bool = False) -> np.ndarray:
+    """Decode packed I,Q components into complex64 samples."""
     packed = np.frombuffer(payload, dtype=np.uint8)
     if bits_per_sample == 8:
         if packed.size % 2:
             raise ValueError("8-bit complex payload has an odd byte count")
-        # Byte 0 is real, byte 1 imaginary. Do not swap or XOR 0x80 again.
-        components = packed.view(np.int8).astype(np.float32).reshape(-1, 2)
+        components = _decode_fields(packed, 8, legacy_7mm).reshape(-1, 2)
         return (components[:, 0] + 1j * components[:, 1]).astype(np.complex64)
 
     if bits_per_sample == 4:
-        i_values = _signed_fields(packed & 0x0F, 4)
-        q_values = _signed_fields(packed >> 4, 4)
+        i_values = _decode_fields(packed & 0x0F, 4, legacy_7mm)
+        q_values = _decode_fields(packed >> 4, 4, legacy_7mm)
         return (i_values + 1j * q_values).astype(np.complex64)
 
     if bits_per_sample == 2:
@@ -116,7 +118,7 @@ def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
         fields[1::4] = (packed >> 2) & 0x03
         fields[2::4] = (packed >> 4) & 0x03
         fields[3::4] = packed >> 6
-        components = _signed_fields(fields, 2).reshape(-1, 2)
+        components = _decode_fields(fields, 2, legacy_7mm).reshape(-1, 2)
         return (components[:, 0] + 1j * components[:, 1]).astype(np.complex64)
 
     raise ValueError(
@@ -132,6 +134,7 @@ def iter_vdif_frames(
     require_complex: bool = True,
     require_single_channel: bool = True,
     frame_length_includes_header: bool = True,
+    legacy_7mm: bool = False,
 ) -> Iterator[tuple[VdifHeader, bytes]]:
     expected_format: tuple[int, bool, int] | None = None
     previous_packet_id: int | None = None
@@ -148,7 +151,7 @@ def iter_vdif_frames(
                         f"{path}: truncated VDIF header ({len(header_data)} bytes)"
                     )
 
-                header = parse_vdif_header(header_data)
+                header = parse_vdif_header(header_data, legacy_7mm)
                 if header.legacy:
                     raise ValueError(f"{path}: legacy 16-byte VDIF headers are unsupported")
                 minimum_frame_bytes = (
@@ -230,6 +233,7 @@ def calculate_spectrum(
     max_frames: int | None = DEFAULT_MAX_FRAMES,
     frames_per_second: int = 62500,
     window_name: str = "hann",
+    legacy_7mm: bool = False,
 ) -> SpectrumResult:
     if not paths:
         raise ValueError("at least one input VDIF file is required")
@@ -248,11 +252,11 @@ def calculate_spectrum(
     averages = 0
     first_header: VdifHeader | None = None
 
-    frames = iter_vdif_frames(paths, stats, frames_per_second, max_frames)
+    frames = iter_vdif_frames(paths, stats, frames_per_second, max_frames, legacy_7mm=legacy_7mm)
     for header, payload in frames:
         if first_header is None:
             first_header = header
-        samples = decode_complex_payload(payload, header.bits_per_sample)
+        samples = decode_complex_payload(payload, header.bits_per_sample, legacy_7mm)
         full_scale = float(1 << (header.bits_per_sample - 1))
         samples /= full_scale
         pending = np.concatenate((pending, samples))
@@ -637,6 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="frequency orientation when --center-frequency-hz is set",
     )
     parser.add_argument("--title")
+    parser.add_argument("--legacy-7mm", action="store_true",
+                        help="Read previous 7mm VDIF files with two's-complement I,Q and bit-30 padding flags")
     return parser
 
 
@@ -672,6 +678,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_frames=max_frames,
             frames_per_second=args.frames_per_second,
             window_name=args.window,
+            legacy_7mm=args.legacy_7mm,
         )
         plot_spectrum(
             result,

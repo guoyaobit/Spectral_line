@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Plot the first recorded frame of each VDIF volume 0000 in an observation.
 
-The recorder already converted FPGA offset-binary Q,I to two's-complement
-I,Q. Historical Q,I recordings require plot_old_vdif_spectrum.py.
+Current files use offset-binary I,Q. Use --legacy-7mm for two's-complement
+I,Q and plot_old_vdif_spectrum.py for older payload-only Q,I recordings.
 """
 
 import argparse
@@ -78,15 +78,16 @@ class VdifHeader:
     edv: int
 
 
-def parse_vdif_header(data: bytes) -> VdifHeader:
+def parse_vdif_header(data: bytes, legacy_7mm: bool = False) -> VdifHeader:
     if len(data) != VDIF_HEADER_BYTES:
         raise ValueError(
             f"VDIF header is {len(data)} bytes, expected {VDIF_HEADER_BYTES}"
         )
     words = struct.unpack("<8I", data)
     return VdifHeader(
-        invalid=bool((words[0] >> 31) & 1),
-        legacy=bool((words[0] >> 30) & 1),
+        # Older 7mm writers marked padded 32-byte frames with bit 30.
+        invalid=bool(words[0] & (0xc0000000 if legacy_7mm else 0x80000000)),
+        legacy=not legacy_7mm and bool(words[0] & 0x40000000),
         seconds_from_epoch=words[0] & 0x3FFFFFFF,
         reference_epoch=(words[1] >> 24) & 0x3F,
         frame_number=words[1] & 0x00FFFFFF,
@@ -101,23 +102,26 @@ def parse_vdif_header(data: bytes) -> VdifHeader:
     )
 
 
-def _signed_fields(values: np.ndarray, bits: int) -> np.ndarray:
-    sign = 1 << (bits - 1)
-    return ((values.astype(np.int16) ^ sign) - sign).astype(np.float32)
+def _decode_fields(values: np.ndarray, bits: int, legacy_7mm: bool) -> np.ndarray:
+    midpoint = 1 << (bits - 1)
+    if legacy_7mm:
+        values = values ^ midpoint
+    return values.astype(np.float32) - midpoint
 
 
-def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
-    """Decode VDIF two's-complement I,Q components into complex64 samples."""
+def decode_complex_payload(payload: bytes, bits_per_sample: int,
+                           legacy_7mm: bool = False) -> np.ndarray:
+    """Decode packed I,Q components into complex64 samples."""
     packed = np.frombuffer(payload, dtype=np.uint8)
     if bits_per_sample == 8:
         if packed.size % 2:
             raise ValueError("8-bit complex payload has an odd byte count")
-        components = packed.view(np.int8).astype(np.float32).reshape(-1, 2)
+        components = _decode_fields(packed, 8, legacy_7mm).reshape(-1, 2)
         return (components[:, 0] + 1j * components[:, 1]).astype(np.complex64)
 
     if bits_per_sample == 4:
-        i_values = _signed_fields(packed & 0x0F, 4)
-        q_values = _signed_fields(packed >> 4, 4)
+        i_values = _decode_fields(packed & 0x0F, 4, legacy_7mm)
+        q_values = _decode_fields(packed >> 4, 4, legacy_7mm)
         return (i_values + 1j * q_values).astype(np.complex64)
 
     if bits_per_sample == 2:
@@ -126,7 +130,7 @@ def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
         fields[1::4] = (packed >> 2) & 0x03
         fields[2::4] = (packed >> 4) & 0x03
         fields[3::4] = packed >> 6
-        components = _signed_fields(fields, 2).reshape(-1, 2)
+        components = _decode_fields(fields, 2, legacy_7mm).reshape(-1, 2)
         return (components[:, 0] + 1j * components[:, 1]).astype(np.complex64)
 
     raise ValueError(
@@ -134,10 +138,10 @@ def decode_complex_payload(payload: bytes, bits_per_sample: int) -> np.ndarray:
     )
 
 
-def plot_baseband(path, output):
+def plot_baseband(path, output, legacy_7mm=False):
     try:
         with path.open("rb") as stream:
-            header = parse_vdif_header(stream.read(VDIF_HEADER_BYTES))
+            header = parse_vdif_header(stream.read(VDIF_HEADER_BYTES), legacy_7mm)
             bits = header.bits_per_sample
             if header.invalid or header.legacy or not header.complex_data or header.log2_channels:
                 raise ValueError("expected a valid complex single-channel VDIF first frame")
@@ -149,7 +153,7 @@ def plot_baseband(path, output):
             payload = stream.read(payload_bytes)
             if len(payload) != payload_bytes:
                 raise ValueError("truncated first frame")
-        samples = decode_complex_payload(payload, bits) / (1 << (bits - 1))
+        samples = decode_complex_payload(payload, bits, legacy_7mm) / (1 << (bits - 1))
         window = np.hanning(4096).astype(np.float32)
         fft = np.fft.fftshift(np.fft.fft(samples * window))
         psd = np.abs(fft) ** 2 / (256e6 * np.sum(window * window))
@@ -176,14 +180,16 @@ def plot_baseband(path, output):
 
 
 def render_baseband(task):
-    path, relative, output = task
-    plot_baseband(path, output)
+    path, relative, output, legacy_7mm = task
+    plot_baseband(path, output, legacy_7mm)
     return relative.as_posix()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_observation_arguments(parser)
+    parser.add_argument("--legacy-7mm", action="store_true",
+                        help="Read previous 7mm VDIF files with two's-complement I,Q and bit-30 padding flags")
     args = parser.parse_args()
     if args.observation_id is None:
         parser.error("--observation-id is required")
@@ -194,7 +200,7 @@ def main():
             continue
         relative = path.relative_to(directory)
         output = directory / "baseband_plots" / relative.with_suffix(".png")
-        tasks.append((path, output.relative_to(directory), output))
+        tasks.append((path, output.relative_to(directory), output, args.legacy_7mm))
     if not tasks:
         parser.error(f"no VDIF volume 0000 in {directory}")
     plots = render_plots(parser, render_baseband, tasks)

@@ -22,7 +22,7 @@ class ObservationTest(unittest.TestCase):
             stem = "29984-30240MHz_sb00_A"
             frame = struct.pack("<8I", 42, 8, 1028, (1 << 31) | (7 << 26), 0, 0, 0, 0)
             for volume in ("0000", "0001"):
-                (obs / "GPU0" / f"{stem}_X_{volume}.vdif").write_bytes(frame + bytes(8192))
+                (obs / "GPU0" / f"{stem}_X_{volume}.vdif").write_bytes(frame + bytes([128]) * 8192)
 
             spectrum = fits.BinTableHDU.from_columns([
                 fits.Column(name="CRPIX3", format="D", array=[1, 1]),
@@ -82,7 +82,7 @@ class ObservationTest(unittest.TestCase):
             self.assertEqual(len(list((obs / "plots").glob("*.json"))), 8)
             (obs / "GPU1").mkdir()
             duplicate = f"{stem}_X_0000.vdif"
-            (obs / "GPU1" / duplicate).write_bytes(frame + bytes(8192))
+            (obs / "GPU1" / duplicate).write_bytes(frame + bytes([128]) * 8192)
             for script in ("dump_vdif_header.py", "export_observation.py"):
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     run(script)

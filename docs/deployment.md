@@ -396,11 +396,11 @@ Copy and edit `config.yaml` for the observing setup. Important fields:
   at 60 seconds. At 10 seconds or less, or on storage failure, the node refuses
   startup or stops recording with a nonzero exit. Other hosts keep running.
   No files are deleted to free space. Estimates cannot predict concurrent writes.
-- `Baseband_bits`: `8`, `4`, or `2`. The program converts each FPGA
-  offset-binary component to VDIF two's-complement coding. For 4-bit and 2-bit
-  output it then retains the most-significant bits and packs respectively two
-  or four components per byte. FPGA complex samples arrive in Q,I order and
-  are written in the VDIF-standard I,Q order.
+- `Baseband_bits` selects 8, 4 or 2 bits per component. The recorder keeps
+  the high bits of FPGA offset-binary samples and swaps Q,I to VDIF I,Q.
+  Update the recorder on all compute nodes and the VDIF readers on STORAGE
+  between observations. Use `--legacy-7mm` for previous two's-complement I,Q
+  recordings. The frame header cannot distinguish the two encodings.
 - `noise_source.duty_cycle`: percentage in the open interval `(0, 100)`.
   A value of `50` means 50% of each configured period is ON.
 

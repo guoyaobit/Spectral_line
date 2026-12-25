@@ -11,6 +11,8 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 try:
     import plot_vdif_spectrum as current
+    import plot_baseband_result as display
+    import dump_vdif_header as dump
     import plot_old_vdif_spectrum as historical
 finally:
     sys.path.pop(0)
@@ -50,14 +52,16 @@ class VdifSpectrumTest(unittest.TestCase):
         self.check_long_integration(historical, historical.calculate_old_spectrum, payload_only=True)
 
     def test_decode_known_packed_values(self):
-        eight = current.decode_complex_payload(bytes((0xFF, 0x80, 0x7F, 0x00)), 8)
-        np.testing.assert_array_equal(eight, [-1 - 128j, 127 + 0j])
-
-        four = current.decode_complex_payload(bytes((0x89, 0x27)), 4)
-        np.testing.assert_array_equal(four, [-7 - 8j, 7 + 2j])
-
-        two = current.decode_complex_payload(bytes((0x1B,)), 2)
-        np.testing.assert_array_equal(two, [-1 - 2j, 1 + 0j])
+        for bits, standard, old, expected in (
+            (8, "7f00ff80", "ff807f00", [-1 - 128j, 127 + 0j]),
+            (4, "01af", "8927", [-7 - 8j, 7 + 2j]),
+            (2, "b1", "1b", [-1 - 2j, 1 + 0j]),
+        ):
+            for reader in (current, display):
+                decode = reader.decode_complex_payload
+                np.testing.assert_array_equal(decode(bytes.fromhex(standard), bits), expected)
+                np.testing.assert_array_equal(
+                    decode(bytes.fromhex(old), bits, legacy_7mm=True), expected)
 
     def test_header_fields(self):
         header = current.parse_vdif_header(make_header(4, 4096, 123, 31))
@@ -79,6 +83,10 @@ class VdifSpectrumTest(unittest.TestCase):
         legacy = current.parse_vdif_header(struct.pack("<8I", *legacy_words))
         self.assertFalse(legacy.invalid)
         self.assertTrue(legacy.legacy)
+        for reader in (current, display, dump):
+            padded = reader.parse_vdif_header(struct.pack("<8I", *legacy_words), legacy_7mm=True)
+            self.assertTrue(padded.invalid)
+            self.assertFalse(padded.legacy)
 
     def test_spectrum_finds_complex_tone(self):
         sample_rate = 256e6
@@ -88,7 +96,7 @@ class VdifSpectrumTest(unittest.TestCase):
         samples = 80.0 * np.exp(2j * np.pi * tone_bin * index / nfft)
         i_values = np.rint(samples.real).clip(-128, 127).astype(np.int8)
         q_values = np.rint(samples.imag).clip(-128, 127).astype(np.int8)
-        payload = np.column_stack((i_values, q_values)).tobytes()
+        payload = (np.column_stack((i_values, q_values)).view(np.uint8) ^ 0x80).tobytes()
 
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "tone.vdif"

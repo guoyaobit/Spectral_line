@@ -1,4 +1,5 @@
 #include "baseband_quantize.hpp"
+#include "vdif.hpp"
 
 #include <array>
 #include <cstddef>
@@ -52,19 +53,45 @@ static bool check_packing(const char *name, Quantizer reference, Quantizer candi
 
 int main()
 {
+    for (int bits : {8, 4, 2})
+    {
+        VDIF header;
+        header.setWord(0, 0xc000002aU);
+        header.configureBaseband(bits, 7, 8192);
+        if (header.getWord(0) != 0x8000002aU || header.getLegacy() || !header.getInvalid() ||
+            (header.getWord(2) & 0xffffffU) * 8 != 32U + 1024U * bits)
+            return 20;
+        header.setInvalid(false);
+        if (header.getWord(0) != 42)
+            return 21;
+        header.setPacketId(43ULL * 62500);
+        header.setInvalid(true);
+        if (header.getWord(0) != 0x8000002bU || (header.getWord(1) & 0xffffffU))
+            return 22;
+
+        std::array<uint8_t, 8192> padded;
+        padded.fill(0x80);
+        using namespace baseband_quantize;
+        const auto pack = bits == 8 ? quantize8 : bits == 4 ? quantize4 : quantize2;
+        pack(padded.data(), padded.size());
+        for (size_t i = 0; i < 1024U * bits; ++i)
+            if (padded[i] != (bits == 8 ? 0x80 : bits == 4 ? 0x88 : 0xaa))
+                return 23;
+    }
+
     std::array<uint8_t, 4> eight_bit{{0x00, 0x7f, 0x80, 0xff}};
     baseband_quantize::quantize8(eight_bit.data(), eight_bit.size());
-    if (eight_bit != std::array<uint8_t, 4>{{0xff, 0x80, 0x7f, 0x00}})
+    if (eight_bit != std::array<uint8_t, 4>{{0x7f, 0x00, 0xff, 0x80}})
         return 1;
 
     std::array<uint8_t, 4> four_bit{{0x00, 0x10, 0xa0, 0xf0}};
     baseband_quantize::quantize4(four_bit.data(), four_bit.size());
-    if (four_bit[0] != 0x89 || four_bit[1] != 0x27)
+    if (four_bit[0] != 0x01 || four_bit[1] != 0xaf)
         return 2;
 
     std::array<uint8_t, 4> two_bit{{0x00, 0x40, 0x80, 0xc0}};
     baseband_quantize::quantize2(two_bit.data(), two_bit.size());
-    if (two_bit[0] != 0x1b)
+    if (two_bit[0] != 0xb1)
         return 3;
 
     std::array<uint8_t, 128> scalar_eight{};

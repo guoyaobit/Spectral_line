@@ -132,11 +132,19 @@ frames/s this gives 256 million complex samples/s per polarization.
 | --- | --- | --- | --- |
 | FPGA input | Q, I | Offset binary | `0x80` |
 | Old recorder (default interpretation) | Q, I | Offset binary | `0x80` |
-| Current recorder | I, Q | Two's complement | `0x00` |
+| Previous 7mm recorder (`--legacy-7mm`) | I, Q | Two's complement | `0x00` |
+| Current recorder | I, Q | Offset binary | `0x80` |
 
-The current recorder swaps Q and I and flips each component's sign bit
-(`^ 0x80`) before packing. Do not repeat either operation when reading
-current files or interleaving their 8-bit samples for signed I,Q output.
+The recorder swaps Q and I and retains the top bits of each component.
+Subtract 128, 8 or 2 from each unpacked 8-, 4- or 2-bit field to recover
+the signed quantization index. Padded frames have bit 31 set in Word 0
+and contain repeated bytes `0x80`, `0x88` or `0xaa`, respectively.
+Bit 30 stays clear for the 32-byte header.
+
+Use `--legacy-7mm` for previous two's-complement I,Q files. This also
+treats bit 30 as the old padding flag. Valid frames carry no encoding
+marker, so keep each invocation to one recording format.
+
 The following layouts apply to current files. Packed fields are listed
 from least to most significant within each byte.
 

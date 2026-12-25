@@ -28,7 +28,7 @@ Storage_node_ip: 192.168.101.11
 Baseband_Folder0: /data
 Baseband_Folder1: /data1
 # FPGA input is always 8-bit offset-binary Q,I. This selects the recorded
-# two's-complement width per I,Q component, with one polarization per file.
+# offset-binary width per I,Q component, with one polarization per file.
 Baseband_bits: 8 # 8, 4, or 2 bits
 subband_monitor: true
 # Used only when local_sdfits.enabled is true; match Recorder scan metadata.

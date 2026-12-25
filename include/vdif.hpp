@@ -255,6 +255,7 @@ public:
         if (frame_bytes % 8 != 0 || frame_bytes > 0x00ffffffULL * 8ULL)
             throw std::invalid_argument("invalid VDIF frame length");
 
+        setLegacy(false); // Always write the full 32-byte header.
         setEDV(1);
         setFrameLength(static_cast<uint32_t>(frame_bytes));
         setComplex(true);
@@ -323,7 +324,7 @@ public:
 
     bool getInvalid() const
     {
-        return (getWord(0)>>30)&1;
+        return (getWord(0)>>31)&1;
     }
 
     void setInvalid(bool v)
@@ -331,16 +332,16 @@ public:
         uint32_t w=getWord(0);
 
         if(v)
-            w|=(1u<<30);
+            w|=(1u<<31);
         else
-            w&=~(1u<<30);
+            w&=~(1u<<31);
 
         setWord(0,w);
     }
 
     bool getLegacy() const
     {
-        return (getWord(0)>>31)&1;
+        return (getWord(0)>>30)&1;
     }
 
     void setLegacy(bool v)
@@ -348,9 +349,9 @@ public:
         uint32_t w=getWord(0);
 
         if(v)
-            w|=(1u<<31);
+            w|=(1u<<30);
         else
-            w&=~(1u<<31);
+            w&=~(1u<<30);
 
         setWord(0,w);
     }

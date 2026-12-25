@@ -60,9 +60,9 @@ def write_json(path, data):
 
 
 def render(task):
-    path, output, metadata_path, info = task
+    path, output, metadata_path, info, legacy_7mm = task
     if info["type"] == 4:
-        header = {"offset_bytes": 0, **asdict(plot_baseband(path, output))}
+        header = {"offset_bytes": 0, **asdict(plot_baseband(path, output, legacy_7mm))}
     elif info["type"] == 5:
         header = plot_spectrum(path, None, output, spectrum_header)
     else:
@@ -75,7 +75,7 @@ def render(task):
             "header_file": f"plots/{header_path.name}"}
 
 
-def generate(parser, directory, identifier):
+def generate(parser, directory, identifier, legacy_7mm=False):
     output = directory / "plots"
     output.mkdir(exist_ok=True)
     # Publish the manifest only after all images and JSON files are in place.
@@ -92,7 +92,7 @@ def generate(parser, directory, identifier):
             info = describe(path)
             info.update(observation_id=identifier, source=path.relative_to(directory).as_posix(),
                         image=f"plots/{image.name}")
-            targets[stem] = (path, image, description, info)
+            targets[stem] = (path, image, description, info, legacy_7mm)
         if not targets:
             raise ValueError(f"no VDIF volume 0000, SDFITS or continuum data in {directory}")
         tasks = targets.values()
@@ -102,7 +102,7 @@ def generate(parser, directory, identifier):
         }
         index = Path(staging) / "manifest.json"
         line = write_json(index, manifest)
-        for path, image, description, _ in tasks:
+        for path, image, description, _, _ in tasks:
             image.replace(output / image.name)
             description.replace(output / description.name)
             header_file = description.with_name(path.name + ".json")
@@ -115,10 +115,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observation-id", required=True)
     parser.add_argument("--storage-root", default="/data")
+    parser.add_argument("--legacy-7mm", action="store_true",
+                        help="Read previous 7mm VDIF files with two's-complement I,Q and bit-30 padding flags")
     args = parser.parse_args()
     directory = observation_directory(parser, args)
     try:
-        print(generate(parser, directory, args.observation_id))
+        print(generate(parser, directory, args.observation_id, args.legacy_7mm))
     except (OSError, ValueError, KeyError, RuntimeError, IndexError, TypeError) as exc:
         parser.error(str(exc))
 

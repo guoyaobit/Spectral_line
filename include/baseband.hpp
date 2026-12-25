@@ -173,7 +173,7 @@ public:
         }
         // configureBaseband() has already set each header's total frame length.
         // Pair it with the packed payload only. Even 8-bit input needs Q,I
-        // reordering and offset-binary conversion before writing.
+        // reordering to I,Q before writing.
         iov.resize(static_cast<size_t>(frames_to_write) * 2);
         if(cfg.Baseband_bits == 8)
         {
