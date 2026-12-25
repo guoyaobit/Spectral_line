@@ -224,40 +224,35 @@ def save_versions(figure, output_dir, identity, type_id):
     return high_path, thumbnail_path
 
 
-I_COLOR = "#1264a3"
-Q_COLOR = "#c45109"
+PLOT_COLOR = "#1264a3"
+# Both components can reach -128. Round |z| to the nearest count for plotting.
+MAX_MAGNITUDE = int(np.ceil(np.hypot(128, 128)))
+MAGNITUDE_TICKS = [0, 32, 64, 96, 128, 160, MAX_MAGNITUDE]
 
 
-def diagnostic_axes(identity, title, left, right, colors=(I_COLOR, Q_COLOR)):
+def diagnostic_axes(identity, title, left, right):
     figure, axes = plt.subplots(figsize=HIGH_SIZE)
     figure.subplots_adjust(left=0.085, right=0.975, bottom=0.14, top=0.81)
     figure.suptitle(plot_title(identity, title), fontsize=14, weight="bold")
-    for x, label, color in zip((0.27, 0.74), (left, right), colors):
-        figure.text(x, 0.87, label, ha="center", color=color, fontsize=11)
+    for x, label in zip((0.27, 0.74), (left, right)):
+        figure.text(x, 0.87, label, ha="center", color=PLOT_COLOR, fontsize=11)
     axes.set_axisbelow(True)
     axes.grid(alpha=0.25)
     return figure, axes
 
 
-def render_adc(real, imag, output_dir, identity):
-    def summary(name, samples):
-        return "%s   Mean %+.2f    RMS %.2f    |Peak| %.0f" % (
-            name, samples.mean(), np.sqrt(np.mean(samples ** 2)),
-            np.max(np.abs(samples))
-        )
-
-    time_us = np.arange(real.size) / SAMPLE_RATE * 1e6
+def render_adc(magnitude, summary, output_dir, identity):
+    time_us = np.arange(magnitude.size) / SAMPLE_RATE * 1e6
     figure, axes = diagnostic_axes(
-        identity, "ADC Waveform", summary("I", real), summary("Q", imag)
+        identity, "ADC Amplitude Waveform", summary, "Peak %.2f" % magnitude.max()
     )
     try:
-        axes.plot(time_us, real, linewidth=0.6, color=I_COLOR, alpha=0.8)
-        axes.plot(time_us, imag, linewidth=0.6, color=Q_COLOR, alpha=0.7)
+        axes.plot(time_us, magnitude, linewidth=0.6, color=PLOT_COLOR)
         axes.set_xlabel("Time (µs)")
-        axes.set_ylabel("ADC counts")
-        axes.set_xlim(0, real.size / SAMPLE_RATE * 1e6)
-        axes.set_yticks([-128, -96, -64, -32, 0, 32, 64, 96, 127])
-        axes.set_ylim(-128, 127)
+        axes.set_ylabel("Amplitude (ADC counts)")
+        axes.set_xlim(0, magnitude.size / SAMPLE_RATE * 1e6)
+        axes.set_yticks(MAGNITUDE_TICKS)
+        axes.set_ylim(0, MAX_MAGNITUDE)
         return save_versions(figure, output_dir, identity, 1)
     finally:
         plt.close(figure)
@@ -282,10 +277,10 @@ def render_fft(real, imag, output_dir, identity):
     else:
         level, peak_label = "All samples zero", "No spectral peak"
     figure, axes = diagnostic_axes(
-        identity, "FFT Spectrum", level, peak_label, (I_COLOR, I_COLOR)
+        identity, "FFT Spectrum", level, peak_label
     )
     try:
-        axes.plot(frequency_mhz, power_db, linewidth=0.65, color=I_COLOR)
+        axes.plot(frequency_mhz, power_db, linewidth=0.65, color=PLOT_COLOR)
         axes.set_xlabel("Frequency offset (MHz)")
         axes.set_ylabel("Power (dBFS/bin)")
         half_band = SAMPLE_RATE / 2e6
@@ -297,28 +292,20 @@ def render_fft(real, imag, output_dir, identity):
         plt.close(figure)
 
 
-def render_histogram(real, imag, output_dir, identity):
-    def distribution(name, samples):
-        counts = np.bincount(samples.astype(np.int16) + 128, minlength=256)
-        probability = counts * (100.0 / samples.size)
-        # Rail occupancy includes valid extrema as well as clipped samples.
-        label = "%s   Mean %+.2f    Std %.2f    Rails %.3f%%" % (
-            name, samples.mean(), samples.std(), probability[0] + probability[-1]
-        )
-        return probability, label
-
-    i_prob, i_label = distribution("I", real)
-    q_prob, q_label = distribution("Q", imag)
-    figure, axes = diagnostic_axes(identity, "ADC Distribution", i_label, q_label)
+def render_histogram(magnitude, summary, rails, output_dir, identity):
+    counts = np.bincount(np.rint(magnitude).astype(np.int16), minlength=MAX_MAGNITUDE + 1)
+    probability = counts * (100.0 / magnitude.size)
+    figure, axes = diagnostic_axes(
+        identity, "ADC Amplitude Distribution", summary, "Rails (either component) %.3f%%" % rails
+    )
     try:
-        edges = np.arange(-128.5, 128.5)
-        for probability, color in ((i_prob, I_COLOR), (q_prob, Q_COLOR)):
-            heights = np.append(probability, probability[-1])
-            axes.fill_between(edges, heights, step="post", alpha=0.2, color=color)
-            axes.step(edges, heights, where="post", linewidth=1, color=color)
-        axes.set_xlabel("ADC counts")
+        edges = np.arange(-0.5, counts.size + 0.5)
+        heights = np.append(probability, probability[-1])
+        axes.fill_between(edges, heights, step="post", alpha=0.2, color=PLOT_COLOR)
+        axes.step(edges, heights, where="post", linewidth=1, color=PLOT_COLOR)
+        axes.set_xlabel("Amplitude (ADC counts)")
         axes.set_ylabel("Probability (%)")
-        axes.set_xticks([-128, -96, -64, -32, 0, 32, 64, 96, 127])
+        axes.set_xticks(MAGNITUDE_TICKS)
         axes.set_xlim(edges[0], edges[-1])
         axes.set_ylim(bottom=0)
         return save_versions(figure, output_dir, identity, 2)
@@ -328,10 +315,15 @@ def render_histogram(real, imag, output_dir, identity):
 
 def render_stream(identity, snapshot, output_dir):
     real, imag = decode_adc(snapshot)
-    
+    magnitude = np.hypot(real, imag)
+    rms = np.sqrt(np.mean(real ** 2 + imag ** 2, dtype=np.float64))
+    summary = "Mean %.2f    RMS %.2f" % (magnitude.mean(), rms)
+    # Count a complex sample only once even when both components hit a rail.
+    rails = 100.0 * np.mean((real == -128) | (real == 127) | (imag == -128) | (imag == 127))
+
     saved = []
-    saved.extend(render_adc(real, imag, output_dir, identity))
-    saved.extend(render_histogram(real, imag, output_dir, identity))
+    saved.extend(render_adc(magnitude, summary, output_dir, identity))
+    saved.extend(render_histogram(magnitude, summary, rails, output_dir, identity))
     saved.extend(render_fft(real, imag, output_dir, identity))
     return saved
 
