@@ -1,0 +1,60 @@
+---
+- name: Require an existing receiver installation
+  command:
+    argv: [test, -f, "{{ item }}"]
+  loop:
+    - "{{ spectral_line_install_dir }}/config.yaml"
+    - "{{ spectral_line_install_dir }}/{{ spectral_line_build_dir }}/7mm"
+  changed_when: false
+
+- name: Allocate a private receiver build directory
+  tempfile:
+    state: directory
+    path: /var/tmp
+    prefix: spectral-line-build-
+  become_user: "{{ spectral_line_service_user }}"
+  register: receiver_stage
+
+- name: Verify the new receiver before stopping the installed one
+  block:
+    - name: Stage only receiver build inputs
+      unarchive:
+        src: "{{ hostvars['localhost'].spectral_line_local_archive }}"
+        dest: "{{ receiver_stage.path }}"
+        owner: "{{ spectral_line_service_user }}"
+        group: "{{ spectral_line_service_user }}"
+
+    - name: Configure, compile and test the receiver
+      become_user: "{{ spectral_line_service_user }}"
+      environment: "{{ spectral_line_build_environment }}"
+      command:
+        argv: "{{ item }}"
+        chdir: "{{ receiver_stage.path }}"
+      loop:
+        - [meson, setup, build]
+        - [ninja, -C, build]
+        - [meson, test, -C, build, --print-errorlogs]
+        - [test, -x, build/7mm]
+
+    - name: Stop the receiver for coordinated startup after the update
+      systemd:
+        name: spectral-line.service
+        state: stopped
+
+    - name: Install the verified receiver and FITS template
+      copy:
+        remote_src: true
+        src: "{{ receiver_stage.path }}/{{ item.src }}"
+        dest: "{{ spectral_line_install_dir }}/{{ item.dest }}"
+        owner: "{{ spectral_line_service_user }}"
+        group: "{{ spectral_line_service_user }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: build/7mm, dest: "{{ spectral_line_build_dir }}/7mm", mode: "0755" }
+        - { src: vegas_SDFITS_template.txt, dest: vegas_SDFITS_template.txt, mode: "0644" }
+  always:
+    - name: Remove the temporary receiver build
+      file:
+        path: "{{ receiver_stage.path }}"
+        state: absent
+      when: receiver_stage.path is defined

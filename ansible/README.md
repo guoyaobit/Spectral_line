@@ -85,13 +85,13 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml \
 
 ## Deploy and compile
 
-Full and code-update deployments stop, disable and mask the Avahi socket
+Only full deployments stop, disable and mask the Avahi socket
 and service on compute nodes where installed. This disables Avahi discovery
 and `.local` name resolution through Avahi. Use fixed IPs or DNS for SSH.
 
 ### Log storage and rotation
 
-Full and code-update deployments apply the logging policy to compute nodes
+Full deployments apply the logging policy to compute nodes
 and STORAGE. The `recorder` and `storage` tags include it on STORAGE.
 The `storage_tools` tag leaves logging unchanged.
 
@@ -138,9 +138,9 @@ The storage host builds Recorder in a temporary directory and runs the Meson
 tests before stopping the installed service. An unsuccessful build leaves
 the installed binary and service untouched. The playbook installs
 `build/7mm_recorder` and `vegas_SDFITS_template.txt` under
-`/opt/Spectral_Line_Recorder`, copies `config.yaml` only when missing, and
-updates `/etc/systemd/system/spectral-line-recorder.service`. It reloads systemd
-and leaves Recorder stopped without changing its boot enablement.
+`/opt/Spectral_Line_Recorder` and leaves Recorder stopped without changing its
+boot enablement. Only full deployments install a missing `config.yaml`,
+replace the Recorder service unit and reload systemd.
 Check the storage mount, result ports and observation settings, then run
 `sudo systemctl start spectral-line-recorder` on STORAGE before starting senders.
 
@@ -158,25 +158,39 @@ ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10
 
 ### Update and compile code only
 
-To copy the controller's current source tree to every existing installation
-and compile the receiver without repeating full host provisioning, run:
+Run from the controller checkout. The wrapper uses local files without
+pulling from Git. Update both checkouts first if updating both programs.
+
+| Command | Scope |
+|---|---|
+| `bash ansible/update.sh` | Compute software, Recorder and display tools |
+| `bash ansible/update.sh monitor` | Monitor script only, restart monitor without stopping 7mm |
+| `bash ansible/update.sh compute` | 7mm and monitor on compute nodes |
+| `bash ansible/update.sh storage` | Recorder and display tools |
+| `bash ansible/update.sh recorder` | Recorder only |
+| `bash ansible/update.sh tools` | Display scripts only, leave Recorder running |
+
+The default inventory is `ansible/inventory.yml`. Override it with
+`SPECTRAL_LINE_INVENTORY`. The default command is equivalent to
 
 ```sh
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10 \
   -e spectral_line_update_only=true
 ```
 
-Code-update mode requires `/opt/Spectral_line` to exist from an earlier full
-deployment. It preserves each server's deployed `config.yaml` and `.venv`,
-stops the receiver, deletes the previous build directory, creates a clean
-Meson build, compiles it with Ninja, and verifies `build/7mm`. It skips package
-installation beyond `libzmq3-dev`, `rsync`, `rsyslog` and `logrotate` on processing nodes, desktop
-changes, systemd unit installation, monitor changes, and summary collection.
-The [storage node](#storage-node) steps still update Recorder, its unit and the display tools.
-The compute receiver is stopped before its executable is rebuilt
-and is left stopped for coordinated startup with `service-control.sh`.
+Use existing installations with all dependencies present. Schedule binary
+updates between observations. Each host builds and tests in `/var/tmp` before
+stopping its program and installing the binary and FITS template. The installed
+source tree is not refreshed. Updated receivers and Recorder stay stopped.
+Start Recorder before receivers. Monitor updates restart the monitor.
 
-The deployment switches every receiver to `multi-user.target` and stops its
+Software updates preserve configuration, virtual environments, service units,
+boot enablement, users, packages, Avahi, logging, desktop and network settings.
+Use a full deployment for initial setup or dependency changes.
+
+### Desktop settings
+
+Full deployment switches every receiver to `multi-user.target` and stops its
 display manager, so GPU and CPU resources are not consumed by a desktop
 session. SSH, networking, and background services remain available. Apply only
 this host setting without rebuilding the receiver by running:
@@ -214,8 +228,8 @@ excludes `.git`, `build`, `.venv`, log files, Python caches, and the private inv
 The archive is expanded into `/opt/Spectral_line` on each target, so local
 controller changes are included even when they have not been pushed to GitHub.
 
-If the services are already installed, the playbook stops them before replacing
-source files and rebuilding. Every full deployment and code-only update removes
+If the services are already installed, full deployment stops them before replacing
+source files and rebuilding. Every full deployment removes
 the previous `build` directory before running `meson setup build` followed by
 `ninja -C build`, preventing stale objects or cached configuration from
 entering the new executable. It then creates `/opt/Spectral_line/.venv`,

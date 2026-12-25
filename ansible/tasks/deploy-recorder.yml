@@ -13,7 +13,17 @@
       Missing {{ spectral_line_recorder_source_dir }}/meson.build on the controller.
       Set -e spectral_line_recorder_source_dir=/absolute/path/to/Spectral_Line_Recorder.
 
+- name: Require an existing Recorder installation for software updates
+  command:
+    argv: [test, -f, "{{ item }}"]
+  loop:
+    - "{{ recorder_root }}/config.yaml"
+    - "{{ recorder_root }}/build/7mm_recorder"
+  changed_when: false
+  when: spectral_line_update_only | default(false) | bool
+
 - name: Install Recorder build and runtime dependencies
+  when: not (spectral_line_update_only | default(false) | bool)
   apt:
     name:
       - build-essential
@@ -42,6 +52,7 @@
       copy:
         src: "{{ spectral_line_recorder_source_dir }}/{{ item.src }}"
         dest: "{{ recorder_stage.path }}/{{ item.dest }}"
+      when: item.src not in ['config.yaml', 'systemd/spectral-line-recorder.service'] or not (spectral_line_update_only | default(false) | bool)
       loop:
         - { src: meson.build, dest: meson.build }
         - { src: include/, dest: include/ }
@@ -74,6 +85,7 @@
       changed_when: false
 
     - name: Create the Recorder runtime directories
+      when: not (spectral_line_update_only | default(false) | bool)
       file:
         path: "{{ item }}"
         state: directory
@@ -83,6 +95,7 @@
         - "{{ recorder_root }}/build"
 
     - name: Install the initial Recorder configuration without overwriting site settings
+      when: not (spectral_line_update_only | default(false) | bool)
       copy:
         remote_src: true
         src: "{{ recorder_stage.path }}/config.yaml"
@@ -112,12 +125,14 @@
         owner: root
         group: root
         mode: "{{ item.mode }}"
+      when: item.src != 'spectral-line-recorder.service' or not (spectral_line_update_only | default(false) | bool)
       loop:
         - { src: build/7mm_recorder, dest: "{{ recorder_root }}/build/7mm_recorder", mode: "0755" }
         - { src: vegas_SDFITS_template.txt, dest: "{{ recorder_root }}/vegas_SDFITS_template.txt", mode: "0640" }
         - { src: spectral-line-recorder.service, dest: /etc/systemd/system/spectral-line-recorder.service, mode: "0644" }
 
     - name: Reload the unit and leave Recorder stopped for coordinated startup
+      when: not (spectral_line_update_only | default(false) | bool)
       systemd:
         name: spectral-line-recorder.service
         daemon_reload: true

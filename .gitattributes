@@ -2,5 +2,6 @@
 /systemd/*.conf text eol=lf
 /systemd/spectral-line-logrotate.* text eol=lf
 /ansible/observation-logs.sh text eol=lf
+/ansible/update.sh text eol=lf
 /systemd/spectral-line-log-collector.* text eol=lf
 /scripts/observation_archive.py text eol=lf

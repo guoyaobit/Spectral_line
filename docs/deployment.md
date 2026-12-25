@@ -201,30 +201,35 @@ It preserves an existing Recorder configuration on STORAGE.
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10
 ```
 
-To rebuild existing compute installations while preserving their settings
-and also update Recorder and the display tools, run the following command.
+### Software updates
+
+Run `bash ansible/update.sh monitor` to update the monitor script and restart
+only the monitor. For both programs and all display scripts, update the local
+receiver and Recorder checkouts, then run `bash ansible/update.sh` between
+observations. See [update scopes](../ansible/README.md#update-and-compile-code-only).
+The default command runs
 
 ```sh
 ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --forks 10 \
   -e spectral_line_update_only=true
 ```
 
-On compute nodes this mode preserves the remote `config.yaml` and `.venv`, stops the receiver,
-deletes the previous `build` directory, creates a clean Meson build, compiles
-it with `ninja -C build`, and verifies `build/7mm`. It ensures
-`libzmq3-dev` and `rsync` are installed on processing nodes. It skips desktop
-settings, receiver and monitor unit installation, and summary generation. It leaves
-the receiver stopped for coordinated startup. Full deployments also remove the previous build directory before
-running `meson setup build` and `ninja -C build`.
+Software updates use the installed dependencies and leave configuration,
+service units, virtual environments, logging, users and system tuning unchanged.
+Each node builds and tests in a temporary directory before stopping the
+corresponding service and replacing its binary and FITS template. The monitor
+restarts. Updated receivers and Recorder stay stopped for coordinated startup.
 
-Both modes stop, disable and mask `avahi-daemon.socket` and
+### Full deployment settings
+
+Only full deployments stop, disable and mask `avahi-daemon.socket` and
 `avahi-daemon.service` on compute nodes where installed. Use fixed IPs or DNS
 for connections that previously relied on Avahi's `.local` resolution.
 
 Both modes build and install Recorder and deploy the display tools on
 `store_node` or `spectral_line_storage_servers`. Place `Spectral_Line_Recorder`
 next to the receiver checkout on the controller. The update preserves an
-existing Recorder configuration, replaces its unit and leaves it stopped.
+existing Recorder configuration and leaves Recorder stopped. Only full deployments replace its unit.
 Use `--tags storage` for both storage tasks, `--tags recorder` for Recorder
 alone, or `--tags storage_tools` for display tools alone. Stop senders before
 updating Recorder and start Recorder first after the update.
@@ -261,7 +266,7 @@ controller's local source under `/opt/Spectral_line`, produces
 `/opt/Spectral_line/build/7mm`, creates the monitor virtual environment, and
 enables and starts the monitor systemd service. The receiver service remains
 disabled and stopped so that the cluster can be started in a coordinated way.
-On subsequent deployments it stops both services before the update, restarts
+On subsequent full deployments it stops both services before the update, restarts
 the monitor, and leaves the receiver stopped. For each host, it sets `ServerID`
 in the deployed
 `config.yaml` from the inventory variable `spectral_line_server_id`, or from
