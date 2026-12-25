@@ -367,6 +367,7 @@
       - plot_baseband_result.py
       - plot_continuum_time.py
       - export_observation.py
+      - fix_observation_permissions.py
 
   tasks:
     - name: Install display tool dependencies

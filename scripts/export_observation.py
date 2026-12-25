@@ -2,6 +2,7 @@
 """Generate images and JSON in plots/ for one observation, using only VDIF volume 0000."""
 
 import argparse
+import os
 import json
 import re
 import tempfile
@@ -112,6 +113,7 @@ def generate(parser, directory, identifier, legacy_7mm=False):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observation-id", required=True)
     parser.add_argument("--storage-root", default="/data")

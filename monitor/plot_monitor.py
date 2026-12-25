@@ -506,6 +506,7 @@ def run_monitor(render_once):
 
 
 def main():
+    os.umask(0o022)
     args = parse_args()
     try:
         run_monitor(args.once)

@@ -38,6 +38,9 @@ def atomic(path):
         try:
             yield stream
             stream.flush()
+            # Publish STORAGE results only. Local snapshots and markers stay private.
+            if path.parent.name == "logs" and path.parent.parent.parent == DATA:
+                os.fchmod(stream.fileno(), 0o644)
             os.fsync(stream.fileno())
             stream.close()
             os.replace(tmp, path)
@@ -193,9 +196,9 @@ def fetch(host, address, item):
     except FileExistsError:
         pass
     else:
-        # A baseband transfer can arrive later. Only the logs are private.
         directory.parent.chmod(0o755)
     directory.mkdir(exist_ok=True)
+    directory.chmod(0o755)
     path = directory / (host + ".log")
     # Never overwrite a previous invocation or an unrelated manual export.
     alternate = directory / (host + "." + run + ".log")

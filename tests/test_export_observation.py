@@ -1,6 +1,7 @@
 """Verify the display JSON contract against the standalone header exporters."""
 
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -80,6 +81,10 @@ class ObservationTest(unittest.TestCase):
 
             self.assertFalse((obs / "json").exists())
             self.assertEqual(len(list((obs / "plots").glob("*.json"))), 8)
+            if os.name == "posix":
+                self.assertEqual((obs / "plots").stat().st_mode & 0o777, 0o755)
+                for product in (obs / "plots").iterdir():
+                    self.assertEqual(product.stat().st_mode & 0o777, 0o644, product)
             (obs / "GPU1").mkdir()
             duplicate = f"{stem}_X_0000.vdif"
             (obs / "GPU1" / duplicate).write_bytes(frame + bytes([128]) * 8192)

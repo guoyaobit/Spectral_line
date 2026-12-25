@@ -2,6 +2,7 @@
 """Export the CONTINUUM FITS headers and one row of metadata to JSON."""
 
 import argparse
+import os
 import re
 from pathlib import Path
 import json
@@ -81,6 +82,7 @@ def export_header(path, directory, data):
         try:
             stream.write(line + "\n")
             stream.close()
+            tmp.chmod(0o644)
             tmp.replace(output)
         finally:
             if tmp.exists():
@@ -89,6 +91,7 @@ def export_header(path, directory, data):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fits_file", nargs="?")
     add_observation_arguments(parser)

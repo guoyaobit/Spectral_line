@@ -116,6 +116,7 @@ def render_spectrum(task):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     add_observation_arguments(parser)
     parser.add_argument("--row", type=int, help="Plot one zero-based row instead of summing all rows")
@@ -123,13 +124,16 @@ def main():
     if args.observation_id is None:
         parser.error("--observation-id is required")
     directory = observation_directory(parser, args)
+    target = Path("spectrum_plots")
+    if not os.access(directory, os.W_OK):
+        target = Path("plots") / target
     tasks = []
     for path in observation_files(parser, directory, "**/*.sdfits"):
         relative = path.relative_to(directory)
         relative_output = relative.with_suffix(".png")
         if args.row is not None:
             relative_output = Path(f"row{args.row}") / relative_output
-        relative_output = Path("spectrum_plots") / relative_output
+        relative_output = target / relative_output
         tasks.append((path, relative_output, args.row, directory / relative_output))
     plots = render_plots(parser, render_spectrum, tasks)
     print(json.dumps({"observation_id": args.observation_id, "plots": plots}, ensure_ascii=False))

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 0022
 
 remove_source=true
 default_observation_id=
@@ -77,7 +78,7 @@ remote_pattern='^([a-zA-Z0-9_.-]+@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*:/[^/].*$'
 for entry in "$@"; do
   label=${entry%%=*}
   source=${entry#*=}
-  if [[ "$entry" != *=* || ! "$label" =~ ^[a-zA-Z0-9_-]+$ ||
+  if [[ "$entry" != *=* || ! "$label" =~ ^[a-zA-Z0-9_-]+$ || "$label" == plots || "$label" == logs ||
         ! "$source" =~ $remote_pattern ]]; then
     echo "Invalid source: $entry" >&2
     exit 2
@@ -91,11 +92,25 @@ for entry in "$@"; do
 done
 
 scan_dir="$storage_root/$observation_id"
+if [[ -L "$scan_dir" ]]; then
+  echo "Refusing symlinked observation directory: $scan_dir" >&2
+  exit 1
+fi
 mkdir -p -- "$scan_dir"
 exec 9<"$scan_dir"
 if ! flock -n 9; then
   echo "Cannot lock observation directory: $scan_dir" >&2
   exit 1
+fi
+
+# Only the display output directory needs to be writable by manager.
+if [[ -L "$scan_dir/plots" ]]; then
+  echo "Refusing symlinked plots directory" >&2
+  exit 1
+fi
+mkdir -p -- "$scan_dir/plots"
+if (( EUID == 0 )) && id -u manager >/dev/null 2>&1; then
+  chown --no-dereference manager -- "$scan_dir/plots"
 fi
 
 work_dir=$(mktemp -d)
@@ -225,7 +240,7 @@ transfer_files() {
     label=${destinations[i]##*/}
     echo "Transfer $label: ${sources[i]} -> ${destinations[i]}"
     # Always send the complete file, even when size and mtime match.
-    rsync -ts --whole-file --ignore-times --from0 --files-from="${manifests[i]}" \
+    rsync -ts --perms --chmod=D755,F644 --whole-file --ignore-times --from0 --files-from="${manifests[i]}" \
       --partial-dir=.rsync-partial --info=progress2 --outbuf=L \
       --out-format="Starting ${sources[i]}%n (%l bytes)" \
       "${options[@]}" -- "${sources[i]}" "${destinations[i]}/" &

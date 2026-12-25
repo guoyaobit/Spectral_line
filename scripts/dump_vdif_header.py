@@ -6,6 +6,7 @@ Historical payload-only lengths would place the next read 32 bytes early.
 """
 
 import argparse
+import os
 import re
 import dataclasses
 import struct
@@ -98,6 +99,7 @@ def export_header(path, directory, data):
         try:
             stream.write(line + "\n")
             stream.close()
+            tmp.chmod(0o644)
             tmp.replace(output)
         finally:
             if tmp.exists():
@@ -106,6 +108,7 @@ def export_header(path, directory, data):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, nargs="?")
     add_observation_arguments(parser)

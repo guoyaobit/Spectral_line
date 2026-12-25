@@ -381,7 +381,7 @@ The compute-only code update path skips this installation.
   service and invocation. It verifies the startup ID and publishes completed
   files by atomic rename. Failed exports stay pending for retry. Journals
   must retain the startup marker until a snapshot or export succeeds.
-* Read `/data/<Observation_ID>/logs/` as root on STORAGE. It contains
+* All local users on STORAGE can read `/data/<Observation_ID>/logs/`. It contains
   `GPU*.log`, Recorder's `STORAGE.log` when applicable, `errors.log` (including
   warnings), `summary.txt` and `summary.json`. Additional runs on the same host
   use `<host>.<invocation>.log`. The independent monitor is excluded.
@@ -517,3 +517,20 @@ These commands change the current runtime state only; the receiver remains
 disabled for automatic startup after a reboot. Systemd does not automatically
 restart `7mm`; the process is designed to remain active until an explicit
 `systemctl stop` (or the cluster-wide stop command above) terminates it.
+
+## Restore read access for one completed observation
+
+On STORAGE, after recording, transfer, log collection and export have finished,
+run the following command for an existing observation. Replace `scan001` with
+the observation ID. Add `--storage-root /path` for a data root other than `/data`.
+
+```sh
+sudo python3 /opt/Spectral_line_tools/fix_observation_permissions.py --observation-id scan001
+```
+
+The command sets observation and result directories to 0755 and recognized
+data, plots, metadata and archived logs to 0644. It gives the existing
+`manager` account ownership of display outputs only. It skips symlinks,
+multiply linked files and unrelated top-level directories. Local service
+logs, SSH keys and archive state stay private. All parent directories must
+allow traversal. Check access ACLs and mount restrictions separately.

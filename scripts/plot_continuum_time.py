@@ -2,6 +2,7 @@
 """Plot Recorder CONTINUUM FITS data against UTC time."""
 
 import argparse
+import os
 import json
 import re
 from pathlib import Path
@@ -57,6 +58,7 @@ def plot_continuum(fits_file, output_png, header_reader=None):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fits_file", nargs="?")
     parser.add_argument("output_png", nargs="?")
@@ -73,6 +75,9 @@ def main():
                 parser.error("multiple legacy continuum FITS files; specify a FITS path")
             fits_file = candidates[0]
         output_png = fits_file.with_suffix(".png")
+        if not os.access(directory, os.W_OK):
+            output_png = directory / "plots" / "continuum_plots" / output_png.name
+            output_png.parent.mkdir(parents=True, exist_ok=True)
     else:
         if args.fits_file is None or args.output_png is None:
             parser.error("specify FITS and PNG paths or --observation-id")

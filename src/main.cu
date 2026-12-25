@@ -16,6 +16,7 @@
 #include <spdlog/spdlog.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 extern int dpdk();
 
@@ -97,6 +98,7 @@ static void request_stop(int) {
   stop_requested.store(true, std::memory_order_relaxed);
 }
 int main() {
+  ::umask(0022);
   auto &cfg = GlobalConfig::getInstance();
   cfg.initlog();
   struct sigaction action{};

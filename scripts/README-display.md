@@ -37,6 +37,10 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 
 **读取旧版基带数据**  新录制的 VDIF 默认按偏移二进制解码。对旧版 7mm 写出的 I,Q 补码文件，在导出命令末尾加 `--legacy-7mm`，例如 `--observation-id scan001 --legacy-7mm`。该选项也会按旧规则识别补零帧。正常帧头无法区分这两种编码，同一次导出请使用同一版本录制的数据。
 
+### 结果访问权限
+
+新建观测目录、`plots/` 和 STORAGE 上的 `logs/` 默认使用 `755`，原始数据、图片、JSON 和汇总日志默认使用 `644`。普通用户可以查看这些文件。Recorder 和基带汇总脚本以 root 运行时，会将 `plots/` 交给已有的 `manager` 账号，显控可在此更新图片和 JSON。上级目录也需允许用户进入。
+
 ### 指定数据目录
 
 所有 Python 脚本都支持 `--storage-root`，默认值为 `/data`。填写**观测编号的上一级目录**，脚本会自动拼接观测编号。该参数仅对本次调用生效，不改变录制路径。
@@ -337,6 +341,8 @@ ssh -o BatchMode=yes manager@192.168.10.19 \
 ### 单独绘图
 
 只生成某类图片或查看指定谱线积分行时使用。成功后返回一个 JSON 对象，例如 `{"observation_id":"scan001","plots":["tp.png"]}`。这些命令不更新 `plots/manifest.json`。
+
+下表列出观测根目录可写时的路径。根目录不可写时，独立绘图改用 `plots/baseband_plots/`、`plots/spectrum_plots/` 和 `plots/continuum_plots/`，以返回的 `plots` 数组为准。
 
 ```sh
 # 基带，绘制每路首卷的首帧

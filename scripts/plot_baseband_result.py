@@ -186,6 +186,7 @@ def render_baseband(task):
 
 
 def main():
+    os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
     add_observation_arguments(parser)
     parser.add_argument("--legacy-7mm", action="store_true",
@@ -194,12 +195,13 @@ def main():
     if args.observation_id is None:
         parser.error("--observation-id is required")
     directory = observation_directory(parser, args)
+    target = directory if os.access(directory, os.W_OK) else directory / "plots"
     tasks = []
     for path in observation_files(parser, directory, "**/*.vdif"):
         if not path.stem.endswith(("_0000", "_part0000")):
             continue
         relative = path.relative_to(directory)
-        output = directory / "baseband_plots" / relative.with_suffix(".png")
+        output = target / "baseband_plots" / relative.with_suffix(".png")
         tasks.append((path, output.relative_to(directory), output, args.legacy_7mm))
     if not tasks:
         parser.error(f"no VDIF volume 0000 in {directory}")
